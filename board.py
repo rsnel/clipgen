@@ -1,0 +1,1094 @@
+#!/usr/bin/env python3
+"""clipgen board: a local storyboard and image-ancestry browser.
+
+    python clipgen.py board shots.yaml --comfy ~/ComfyUI
+
+Indexes ComfyUI's output and input folders, the project's stills and
+clipgen's clips and frames. Ancestry comes from the workflow ComfyUI embeds
+in each PNG: every Load Image in it is resolved (by file content) to the
+image it loaded. Nothing is uploaded anywhere; the page runs on localhost.
+"""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import queue
+import re
+import secrets
+import shutil
+import struct
+import subprocess
+import sys
+import threading
+import time
+import zlib
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+import urllib.request
+
+import clipgen as cg
+
+try:
+    from ruamel.yaml import YAML
+    from ruamel.yaml.comments import CommentedMap
+    from ruamel.yaml.scalarstring import LiteralScalarString
+except ImportError:          # editing the shot list from the board needs ruamel.yaml
+    YAML = None
+
+EDITABLE = {"at", "workflow", "image", "scene", "action", "prompt", "negative", "seed", "like", "reuse", "audio"}
+
+IMG_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+HERE = Path(__file__).resolve().parent
+
+
+# ----------------------------------------------------------------- metadata
+
+def png_meta(path):
+    """(width, height, {key: text}) from a PNG, reading only its chunks."""
+    w = h = None
+    texts = {}
+    with open(path, "rb") as f:
+        if f.read(8) != b"\x89PNG\r\n\x1a\n":
+            return None, None, {}
+        while True:
+            hdr = f.read(8)
+            if len(hdr) < 8:
+                break
+            ln, typ = struct.unpack(">I4s", hdr)
+            if typ in (b"IHDR", b"tEXt", b"iTXt", b"zTXt"):
+                d = f.read(ln)
+                f.seek(4, 1)
+                try:
+                    if typ == b"IHDR":
+                        w, h = struct.unpack(">II", d[:8])
+                    elif typ == b"tEXt":
+                        k, _, v = d.partition(b"\0")
+                        texts[k.decode("latin-1")] = v.decode("latin-1")
+                    elif typ == b"zTXt":
+                        k, _, v = d.partition(b"\0")
+                        texts[k.decode("latin-1")] = zlib.decompress(v[1:]).decode("latin-1")
+                    else:
+                        k, _, rest = d.partition(b"\0")
+                        comp, rest = rest[0], rest[2:]
+                        _, _, rest = rest.partition(b"\0")
+                        _, _, v = rest.partition(b"\0")
+                        texts[k.decode("latin-1")] = (zlib.decompress(v) if comp else v).decode("utf-8", "replace")
+                except Exception:
+                    pass
+            elif typ == b"IEND":
+                break
+            else:
+                f.seek(ln + 4, 1)
+    return w, h, texts
+
+
+TEXT_KEYS = ("text", "prompt", "text_g", "value", "string")
+MODEL_KEYS = {"unet_name": "model", "ckpt_name": "model", "model_name": "model",
+              "lora_name": "lora", "clip_name": "text encoder", "clip_name1": "text encoder",
+              "clip_name2": "text encoder", "vae_name": "vae"}
+
+
+def is_link(v):
+    return isinstance(v, list) and len(v) == 2 and isinstance(v[1], int)
+
+
+def find_text(api, nid, seen):
+    nid = str(nid)
+    if nid in seen or nid not in api:
+        return None
+    seen.add(nid)
+    inp = api[nid].get("inputs", {})
+    for k in TEXT_KEYS:
+        v = inp.get(k)
+        if isinstance(v, str):
+            return v
+        if is_link(v):
+            t = find_text(api, v[0], seen)
+            if t is not None:
+                return t
+    for k, v in inp.items():
+        if is_link(v):
+            t = find_text(api, v[0], seen)
+            if t is not None:
+                return t
+    return None
+
+
+def find_value(api, start, keys, depth=3):
+    """First literal value for one of keys, searching from start along links."""
+    frontier, seen = [str(start)], set()
+    for _ in range(depth + 1):
+        nxt = []
+        for nid in frontier:
+            if nid in seen or nid not in api:
+                continue
+            seen.add(nid)
+            inp = api[nid].get("inputs", {})
+            for k in keys:
+                if k in inp and not is_link(inp[k]):
+                    return inp[k]
+            nxt += [str(v[0]) for v in inp.values() if is_link(v)]
+        frontier = nxt
+    return None
+
+
+def summarize(api):
+    """What a person wants to know about a ComfyUI API-format prompt."""
+    out = {"loads": [], "models": [], "loras": []}
+    samplers = [nid for nid, n in api.items() if "Sampler" in n.get("class_type", "")
+                and ("positive" in n.get("inputs", {}) or "guider" in n.get("inputs", {})
+                     or "noise" in n.get("inputs", {}))]
+    for nid in samplers[:1]:
+        inp = api[nid]["inputs"]
+        pos = inp.get("positive") or inp.get("guider")
+        if is_link(pos):
+            out["prompt"] = find_text(api, pos[0], set())
+        neg = inp.get("negative")
+        if is_link(neg):
+            out["negative"] = find_text(api, neg[0], set())
+        for key, names in (("seed", ("seed", "noise_seed")), ("steps", ("steps",)),
+                           ("cfg", ("cfg",)), ("sampler", ("sampler_name",)),
+                           ("scheduler", ("scheduler",))):
+            v = find_value(api, nid, names)
+            if v is not None:
+                out[key] = v
+    if "prompt" not in out:
+        texts = [v for n in api.values() for k, v in n.get("inputs", {}).items()
+                 if k in ("text", "prompt") and isinstance(v, str)]
+        if texts:
+            out["prompt"] = max(texts, key=len)
+    for nid, n in api.items():
+        ct = n.get("class_type", "")
+        inp = n.get("inputs", {})
+        if ct.startswith("LoadImage") and isinstance(inp.get("image"), str):
+            out["loads"].append({"name": inp["image"], "node": nid,
+                                 "title": (n.get("_meta") or {}).get("title", ct)})
+        for k, role in MODEL_KEYS.items():
+            v = inp.get(k)
+            if isinstance(v, str) and v not in ("None", ""):
+                name = re.split(r"[\\/]", v)[-1]
+                if role == "lora":
+                    s = inp.get("strength_model", inp.get("strength"))
+                    out["loras"].append(f"{name} @ {s}" if isinstance(s, (int, float)) else name)
+                else:
+                    out["models"].append({"role": role, "name": name})
+        if ct in ("EmptyLatentImage", "EmptySD3LatentImage") and isinstance(inp.get("width"), int):
+            out["latent"] = f"{inp['width']}×{inp['height']}"
+    return out
+
+
+# --------------------------------------------------------------------- index
+
+class Board:
+    def __init__(self, shots_path, comfy_dir=None):
+        self.shots_path = Path(shots_path).resolve()
+        self.root = self.shots_path.parent
+        self.lock = threading.RLock()
+        self.version = 0
+        self.project = None
+        self.project_error = None
+        cfg = {}
+        try:
+            import yaml
+            cfg = yaml.safe_load(self.shots_path.read_text()) or {}
+        except Exception:
+            pass
+        comfy = (cfg.get("comfy") or {})
+        cdir = comfy_dir or comfy.get("dir")
+        self.comfy = Path(cdir).expanduser().resolve() if cdir else None
+        self.work = (self.root / cfg.get("workdir", ".clipgen")).resolve()
+        (self.work / "thumbs").mkdir(parents=True, exist_ok=True)
+        self.cache_file = self.work / "board_cache.json"
+        self.state_file = self.work / "board.json"
+        try:
+            self.cache = json.loads(self.cache_file.read_text())
+        except Exception:
+            self.cache = {}
+        try:
+            self.state = json.loads(self.state_file.read_text())
+        except Exception:
+            self.state = {}
+        for k, d in (("stars", {}), ("notes", {}), ("cand", {}), ("edges", []), ("history", [])):
+            self.state.setdefault(k, d)
+        self.nodes = {}
+        self.by_path = {}
+        self.sig = None
+        self.shots_json = []
+        self.pending = {}
+        self.jobs_file = self.work / "board_jobs.json"
+        try:
+            self.jobs = json.loads(self.jobs_file.read_text())
+        except Exception:
+            self.jobs = []
+        for j in self.jobs:          # the server stopped while these were waiting or running
+            if j.get("state") in ("queued", "running", "cancelling"):
+                j["state"] = "interrupted"
+                j["log"] = (j.get("log") or []) + ["(the board stopped; a job still running in "
+                                                   "ComfyUI is collected when it finishes)"]
+            j.update({"pv": None, "frames": {}, "fv": {}, "anim": None, "live": ""})
+        self.render_lock = threading.Lock()
+        self.jq = queue.Queue()
+        threading.Thread(target=self.worker, daemon=True).start()
+
+    # ---- files
+    def roots(self):
+        r = []
+        if self.comfy:
+            for sub, kind in (("output", "output"), ("input", "input")):
+                if (self.comfy / sub).is_dir():
+                    r.append((self.comfy / sub, kind, True))
+        stills = self.root / "stills"
+        if stills.is_dir():
+            r.append((stills, "still", True))
+        if (self.work / "frames").is_dir():
+            r.append((self.work / "frames", "frame", False))
+        if self.project:
+            dirs = {s.image[1].parent for s in self.project.shots
+                    if not s.reuse and s.image and s.image[0] == "file"}
+            for d in dirs:
+                if d.is_dir() and not any(d == x[0] or x[0] in d.parents for x in r):
+                    r.append((d, "still", False))
+        return r
+
+    def file_record(self, p):
+        st = p.stat()
+        key = str(p)
+        c = self.cache.get(key)
+        if c and c["size"] == st.st_size and c["mtime"] == st.st_mtime:
+            return c
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        rec = {"size": st.st_size, "mtime": st.st_mtime, "sha": h.hexdigest()[:16],
+               "w": None, "h": None, "meta": None}
+        if p.suffix.lower() == ".png":
+            w, hh, texts = png_meta(p)
+            rec["w"], rec["h"] = w, hh
+            if "prompt" in texts:
+                try:
+                    rec["meta"] = summarize(json.loads(texts["prompt"]))
+                except Exception:
+                    pass
+            elif "parameters" in texts:
+                rec["meta"] = {"prompt": texts["parameters"], "loads": [], "models": [], "loras": []}
+        self.cache[key] = rec
+        return rec
+
+    def load_project(self):
+        try:
+            self.project = cg.Project(self.shots_path)
+            self.project_error = None
+        except Exception as e:  # keep the board usable while the shot list is broken
+            self.project = None
+            self.project_error = str(e)
+
+    def scan(self, force=False):
+        with self.lock:
+            try:
+                sig_proj = self.shots_path.stat().st_mtime
+            except FileNotFoundError:
+                sig_proj = None
+            self.load_project()
+            files = []
+            for base, kind, rec in self.roots():
+                it = base.rglob("*") if rec else base.glob("*")
+                for p in it:
+                    if p.suffix.lower() in IMG_EXT and p.is_file() and "thumbs" not in p.parts:
+                        files.append((p, kind))
+            clip_files = sorted((self.work / "clips").glob("*.mp4")) if (self.work / "clips").is_dir() else []
+            pend = cg.pending_read(self.project) if self.project else []
+            sig = (sig_proj, tuple((str(p), p.stat().st_mtime, p.stat().st_size) for p, _ in files),
+                   tuple((str(p), p.stat().st_mtime) for p in clip_files),
+                   tuple(e["prompt_id"] for e in pend), json.dumps(self.state["edges"]))
+            self.pending = {e["hash"]: e for e in pend}
+            if sig == self.sig and not force:
+                return False
+            nodes, by_path = {}, {}
+            for p, kind in files:
+                try:
+                    r = self.file_record(p)
+                except OSError:
+                    continue
+                nid = "i" + r["sha"]
+                n = nodes.get(nid)
+                if not n:
+                    n = nodes[nid] = {"id": nid, "type": "image", "paths": [], "w": r["w"], "h": r["h"],
+                                      "time": r["mtime"], "meta": None, "parents": []}
+                n["paths"].append({"path": str(p), "kind": kind, "rel": self.rel(p)})
+                n["time"] = min(n["time"], r["mtime"])
+                if r["meta"] and not n["meta"]:
+                    n["meta"] = r["meta"]
+                by_path[str(p.resolve())] = nid
+            self.nodes, self.by_path = nodes, by_path
+            # parents from Load Image nodes
+            for n in nodes.values():
+                for ld in (n["meta"] or {}).get("loads", []):
+                    pid = self.resolve_load(ld["name"])
+                    n["parents"].append({"id": pid, "via": ld["title"], "name": ld["name"]})
+            # clipgen frames come from clips
+            for n in nodes.values():
+                for pth in n["paths"]:
+                    if pth["kind"] == "frame":
+                        m = re.match(r"^(.+)_([0-9a-f]{16})_(\d+)\.png$", Path(pth["path"]).name)
+                        if m:
+                            n["parents"].append({"id": "c" + m[2], "via": f"frame {m[3]}",
+                                                 "name": f"older take of {m[1]}"})
+            # clips: every take in .clipgen/clips, current or not, explained by its .json record
+            pr = self.project
+            current = {}
+            if pr:
+                for sh in pr.order:
+                    if not sh.reuse and sh.hash:
+                        current[sh.hash] = sh
+            for path in clip_files:
+                m = re.match(r"^(.+)_([0-9a-f]{16})$", path.stem)
+                if not m:
+                    continue
+                h = m[2]
+                try:
+                    meta = json.loads(path.with_suffix(".json").read_text())
+                except (OSError, ValueError):
+                    meta = {}
+                sh = current.get(h)
+                start = meta.get("start_id")
+                if sh and not start:
+                    if sh.image and sh.image[0] == "file" and sh.image[1].exists():
+                        start = by_path.get(str(sh.image[1].resolve()))
+                    elif sh.image and sh.image[0] == "ref":
+                        g, idx = pr.ref_frame(sh.image)
+                        fp = pr.work / "frames" / f"{cg.safe(g.id)}_{g.hash}_{idx}.png"
+                        start = by_path.get(str(fp.resolve())) if fp.exists() else "c" + g.hash
+                if sh:
+                    info = {"prompt": pr.text(sh, "prompt"), "negative": pr.text(sh, "negative"),
+                            "seed": sh.seed, "frames": sh.total, "workflow": sh.wf.name}
+                else:
+                    info = {k: meta.get(k) for k in ("prompt", "negative", "seed", "frames", "workflow")}
+                info.update({"models": [], "loras": [], "loads": [], "image": meta.get("image")})
+                shot_id = sh.id if sh else meta.get("shot") or m[1]
+                nodes["c" + h] = {
+                    "id": "c" + h, "type": "clip", "time": meta.get("created") or path.stat().st_mtime,
+                    "paths": [{"path": str(path), "kind": "clip", "rel": self.rel(path)}],
+                    "w": None, "h": None, "shot": shot_id,
+                    "base": sh.base if sh else meta.get("base") or shot_id.split("#")[0],
+                    "current": bool(sh), "restorable": bool(meta.get("entry")) and not sh,
+                    "meta": info,
+                    "parents": [{"id": start, "via": "start frame", "name": ""}] if start else []}
+            for child, parent, label in self.state["edges"]:
+                if child in nodes:
+                    nodes[child]["parents"].append({"id": parent, "via": label, "name": ""})
+            for n in nodes.values():
+                n["children"] = []
+            for n in nodes.values():
+                for p in n["parents"]:
+                    if p["id"] in nodes:
+                        nodes[p["id"]]["children"].append(n["id"])
+            self.shots_json = self.shots_state()
+            self.sig = sig
+            self.version += 1
+            try:
+                self.cache_file.write_text(json.dumps(self.cache))
+            except OSError:
+                pass
+            return True
+
+    def rel(self, p):
+        p = Path(p)
+        for base, label in ((self.root, ""), (self.comfy, "ComfyUI/") if self.comfy else (None, None)):
+            if base and (p == base or base in p.parents):
+                return label + str(p.relative_to(base))
+        return str(p)
+
+    def resolve_load(self, name):
+        m = re.match(r"^(.*?)(?: \[(input|output|temp)\])?$", name)
+        rel, kind = m[1], m[2] or "input"
+        if not self.comfy:
+            return None
+        p = (self.comfy / kind / rel).resolve()
+        if str(p) in self.by_path:
+            return self.by_path[str(p)]
+        if p.exists() and p.suffix.lower() in IMG_EXT:
+            try:
+                return "i" + self.file_record(p)["sha"]
+            except OSError:
+                return None
+        return None
+
+    # ---- shots
+    def shots_state(self):
+        pr = self.project
+        if not pr:
+            return []
+        out = []
+        for s in pr.shots:
+            g = pr.gen_source(s)
+            raw = s.f.get("image") if not s.reuse else None
+            img = {"kind": "none"}
+            if s.reuse:
+                img = {"kind": "reuse", "text": f"reuses {s.reuse}"}
+            elif isinstance(raw, str) and raw.startswith("@"):
+                img = {"kind": "ref", "text": raw}
+            elif s.image and s.image[0] == "file":
+                p = s.image[1]
+                img = {"kind": "file", "rel": self.rel(p), "exists": p.exists(),
+                       "id": self.by_path.get(str(p.resolve()))}
+            clip = "c" + g.hash if g.hash and pr.have(s) else None
+            out.append({
+                "id": s.id, "base": s.base, "start": s.start, "end": s.end,
+                "lyrics": " / ".join(ln.text for ln in s.lyrics),
+                "scene": "" if s.reuse else self.project.text(s, "scene"),
+                "prompt": "" if s.reuse else pr.text(s, "prompt"),
+                "workflow": s.wf.name if s.wf else "reuse",
+                "image": img, "clip": clip, "problem": s.problem,
+                "assignable": img["kind"] == "file", "ready": self.readiness(s),
+                "first": s.index == 0, **self.fields_of(s)})
+        return out
+
+    def fields_of(self, s):
+        """The shot's own fields in shots.yaml, and what it inherits (for placeholders)."""
+        pr = self.project
+        own_raw = pr.raw.get(s.base, {})
+        merged = pr.merged(s.base)
+        scal = lambda v: isinstance(v, (str, int, float)) and not isinstance(v, bool)
+        own = {k: v for k, v in own_raw.items() if k in EDITABLE and scal(v)}
+        eff = {k: v for k, v in merged.items() if k in EDITABLE and k not in own and scal(v)}
+        if "seed" not in own and not s.reuse:
+            eff["seed"] = s.seed - s.part + 1
+        if s.index == 0:
+            eff["at"] = 0
+        return {"own": json.loads(json.dumps(own, default=str)),
+                "eff": json.loads(json.dumps(eff, default=str))}
+
+    def readiness(self, s):
+        """Can this shot's clip be rendered now, and what else has to render first?"""
+        pr = self.project
+        g = pr.gen_source(s)
+        if pr.have(s):
+            return {"state": "rendered"}
+        if g.hash in getattr(self, "pending", {}):
+            return {"state": "pending"}
+        also, blocked = [], []
+
+        def walk(x):
+            x = pr.gen_source(x)
+            if x.problem:
+                blocked.append(x.problem if x is g else f"{x.id}: {x.problem}")
+            for d in sorted(x.deps):
+                dd = pr.gen_source(pr.by_id[d])
+                if not pr.have(dd) and dd.id not in also:
+                    also.append(dd.id)
+                    walk(dd)
+        walk(g)
+        if blocked:
+            return {"state": "blocked", "reason": blocked[0]}
+        return {"state": "ready", "also": also, "source": g.id if s.reuse else None}
+
+    def snapshot(self):
+        with self.lock:
+            pr = self.project
+            return {"version": self.version,
+                    "project": {"name": self.shots_path.name,
+                                "song": pr.song.name if pr else None,
+                                "duration": pr.song_dur if pr else None,
+                                "error": self.project_error,
+                                "warnings": pr.warnings if pr else [],
+                                "comfy": str(self.comfy) if self.comfy else None},
+                    "shots": self.shots_json,
+                    "nodes": sorted(self.nodes.values(), key=lambda n: -n["time"]),
+                    "board": {k: self.state[k] for k in ("stars", "notes", "cand", "history")},
+                    "yaml": {"version": self.yaml_version(), "editable": YAML is not None,
+                             "workflows": sorted(pr.workflows) if pr else []}}
+
+    # ---- actions
+    def save_state(self):
+        tmp = self.state_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state, indent=1))
+        tmp.replace(self.state_file)
+        self.version += 1
+
+    def star(self, nid, on):
+        with self.lock:
+            if on:
+                self.state["stars"][nid] = True
+            else:
+                self.state["stars"].pop(nid, None)
+            self.save_state()
+
+    def note(self, nid, text):
+        with self.lock:
+            if text.strip():
+                self.state["notes"][nid] = text
+            else:
+                self.state["notes"].pop(nid, None)
+            self.save_state()
+
+    def candidate(self, shot, nid, on):
+        with self.lock:
+            lst = self.state["cand"].setdefault(shot, [])
+            if on and nid not in lst:
+                lst.append(nid)
+            if not on and nid in lst:
+                lst.remove(nid)
+            if not lst:
+                self.state["cand"].pop(shot, None)
+            self.save_state()
+
+    def assign(self, shot_id, nid):
+        with self.lock:
+            pr = self.project
+            if not pr or shot_id not in pr.by_id:
+                raise ValueError(f"no shot {shot_id}")
+            s = pr.by_id[shot_id]
+            if not s.image or s.image[0] != "file" or s.reuse:
+                raise ValueError(f"{shot_id} takes its start frame from "
+                                 f"{s.f.get('image') or s.f.get('reuse')}; change image: in "
+                                 f"{self.shots_path.name} to give it a still of its own")
+            n = self.nodes.get(nid)
+            if not n or n["type"] != "image":
+                raise ValueError("pick an image")
+            src = Path(n["paths"][0]["path"])
+            dest = s.image[1]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                if self.by_path.get(str(dest.resolve())) == nid:
+                    return f"{shot_id} already uses this image"
+                old = dest.parent / ".old" / f"{dest.stem}_{datetime.now():%Y%m%d-%H%M%S}_{secrets.token_hex(2)}{dest.suffix}"
+                old.parent.mkdir(exist_ok=True)
+                shutil.move(dest, old)
+            if src.suffix.lower() == dest.suffix.lower():
+                shutil.copyfile(src, dest)
+            else:
+                cg.run(["ffmpeg", "-y", "-v", "error", "-i", src, dest], "ffmpeg")
+                new = "i" + self.file_record(dest)["sha"]
+                self.state["edges"].append([new, nid, "converted"])
+            self.state["history"].append({"shot": shot_id, "image": nid, "time": time.time(),
+                                          "path": self.rel(dest)})
+            self.save_state()
+        self.scan(force=True)
+        return f"{self.rel(dest)} is now {shot_id}'s start frame"
+
+    # ---- jobs
+    def enqueue(self, kind, shot=None):
+        with self.lock:
+            if kind == "render":
+                if not self.project or shot not in self.project.by_id:
+                    raise ValueError(f"no shot {shot}")
+                r = self.readiness(self.project.by_id[shot])
+                if r["state"] == "rendered":
+                    raise ValueError(f"{shot} is already rendered")
+                if r["state"] == "blocked":
+                    raise ValueError(f"{shot} can't render yet: {r['reason']}")
+            for j in self.jobs:
+                if j["kind"] == kind and j["shot"] == shot and j["state"] in ("queued", "running"):
+                    raise ValueError("that is already queued")
+            job = {"id": secrets.token_hex(4), "kind": kind, "shot": shot, "state": "queued",
+                   "log": [], "live": "", "t0": None, "t1": None, "queued": time.time(), "result": None,
+                   "cur": shot, "progress": None, "pvn": 0, "pv": None, "pvmime": None,
+                   "anim": None, "frames": {}, "fv": {}}
+            self.jobs.append(job)
+            self.jobs = self.jobs[-50:]
+        self.save_jobs()
+        self.jq.put(job)
+        return job
+
+    def cancel(self, jid):
+        job = next((j for j in self.jobs if j["id"] == jid), None)
+        if not job:
+            raise ValueError("no such job")
+        if job["state"] == "queued":
+            job["state"] = "cancelled"
+            return "Removed from the queue."
+        if job["state"] == "running":
+            job["state"] = "cancelling"
+            if self.project:
+                try:
+                    rq = urllib.request.Request(self.project.comfy_url.rstrip("/") + "/interrupt",
+                                                data=b"{}", headers={"Content-Type": "application/json"})
+                    urllib.request.urlopen(rq, timeout=10).read()
+                except Exception as e:
+                    job["log"].append(f"could not interrupt ComfyUI: {e}")
+            return "Stopping…"
+        return "That job has already finished."
+
+    def worker(self):
+        while True:
+            job = self.jq.get()
+            if job["state"] == "cancelled":
+                continue
+            job["state"], job["t0"] = "running", time.time()
+            self.save_jobs()
+            out = JobLog(job)
+            ok = False
+            try:
+                with self.render_lock, contextlib.redirect_stdout(out):
+                    pr = cg.Project(self.shots_path)
+                    if job["kind"] == "render":
+                        failed = cg.render(pr, only=[job["shot"]],
+                                           stop=lambda: job["state"] == "cancelling",
+                                           on_event=lambda k, d: self.job_event(job, k, d))
+                        ok = not failed
+                    else:
+                        missing = [x.id for x in pr.shots if not pr.have(x)]
+                        res = cg.join(pr, preview=bool(missing))
+                        job["result"] = res.name
+                        ok = True
+            except Exception as e:
+                out.finish()
+                job["log"].append(f"error: {e}")
+            out.finish()
+            job["live"] = ""
+            job["state"] = "cancelled" if job["state"] == "cancelling" else ("done" if ok else "failed")
+            job["t1"] = time.time()
+            self.save_jobs()
+            try:
+                self.scan(force=True)
+            except Exception:
+                pass
+
+    def save_jobs(self):
+        keep = [{k: (v[-80:] if k == "log" else v) for k, v in j.items() if k not in ("pv", "frames", "fv")}
+                for j in self.jobs[-50:]]
+        try:
+            tmp = self.jobs_file.with_name(f"board_jobs.{secrets.token_hex(3)}.tmp")
+            tmp.write_text(json.dumps(keep))
+            tmp.replace(self.jobs_file)
+        except OSError:
+            pass
+
+    def recover(self):
+        """Collect clips of jobs that finished in ComfyUI while no one was waiting."""
+        if not self.project or not cg.pending_read(self.project):
+            return
+        if not self.render_lock.acquire(blocking=False):
+            return                      # a running job collects its own
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                got = cg.recover(self.project)
+            msg = out.getvalue().strip()
+            if msg:
+                job = {"id": secrets.token_hex(4), "kind": "recover", "shot": ", ".join(got) or None,
+                       "state": "done" if got else "failed", "log": msg.splitlines(), "live": "",
+                       "t0": time.time(), "t1": time.time(), "queued": time.time(), "result": None,
+                       "cur": None, "progress": None, "pvn": 0, "pv": None, "pvmime": None,
+                       "anim": None, "frames": {}, "fv": {}}
+                self.jobs.append(job)
+                self.save_jobs()
+            if got:
+                for j in self.jobs:
+                    if j.get("kind") == "render" and j.get("state") == "interrupted" and \
+                            (j.get("shot") in got or j.get("cur") in got):
+                        j["state"] = "done"
+                        j["log"] = (j.get("log") or []) + ["collected from ComfyUI after the restart"]
+                self.save_jobs()
+                self.scan(force=True)
+        finally:
+            self.render_lock.release()
+
+    def job_event(self, job, kind, data):
+        if kind == "shot":
+            job["cur"], job["progress"] = data, None
+            job["anim"], job["frames"], job["fv"] = None, {}, {}
+        elif kind == "anim":
+            n = int(data.get("length") or 0)
+            if not job["anim"] or job["anim"]["length"] != n:
+                job["frames"], job["fv"] = {}, {}
+            job["anim"] = {"length": n, "rate": max(4, min(30, float(data.get("rate") or 8)))}
+        elif kind == "frame":
+            idx, jpeg = data
+            job["frames"][idx] = jpeg
+            job["fv"][idx] = job["fv"].get(idx, 0) + 1
+        elif kind == "progress":
+            job["progress"] = [data.get("value"), data.get("max")]
+        elif kind == "preview":
+            job["pvmime"], job["pv"] = data
+            job["pvn"] += 1
+
+    def jobs_state(self):
+        return [{k: (v[-60:] if k == "log" else v) for k, v in j.items() if k not in ("pv", "frames")}
+                for j in self.jobs[-30:]]
+
+    def frame(self, jid, idx):
+        job = next((j for j in self.jobs if j["id"] == jid), None)
+        return job and job["frames"].get(idx)
+
+    def preview(self, jid):
+        job = next((j for j in self.jobs if j["id"] == jid), None)
+        return (job["pvmime"], job["pv"]) if job and job["pv"] else None
+
+    def out_file(self, name):
+        if not self.project or "/" in name or name.startswith("."):
+            return None
+        p = self.project.out_dir / name
+        return p if p.is_file() else None
+
+    # ---- editing the shot list
+    def yaml_version(self):
+        try:
+            return hashlib.sha256(self.shots_path.read_bytes()).hexdigest()[:16]
+        except OSError:
+            return None
+
+    def edit(self, version, change):
+        """Apply change(doc) to shots.yaml, keeping comments; refuse if the result doesn't plan."""
+        if YAML is None:
+            raise ValueError("editing needs ruamel.yaml: pip install ruamel.yaml")
+        with self.lock:
+            text = self.shots_path.read_text()
+            if version and hashlib.sha256(text.encode()).hexdigest()[:16] != version:
+                raise ValueError(f"{self.shots_path.name} changed on disk since you opened this shot; "
+                                 f"it has been reloaded, so make your change again")
+            y = YAML()
+            y.preserve_quotes = True
+            y.width = 4096
+            seq = re.search(r"^( *)- ", text, re.M)          # keep the file's own list indentation
+            off = len(seq[1]) if seq else 2
+            y.indent(mapping=2, sequence=off + 2, offset=off)
+            doc = y.load(text)
+            msg = change(doc)
+            buf = io.StringIO()
+            y.dump(doc, buf)
+            new = buf.getvalue()
+            check = self.shots_path.with_name(f".{self.shots_path.stem}.check-{secrets.token_hex(3)}.yaml")
+            check.write_text(new)
+            try:
+                cg.Project(check)
+            except cg.PlanError as e:
+                raise ValueError(f"not saved: {e}")
+            finally:
+                check.unlink(missing_ok=True)
+            bdir = self.work / "yaml_backups"
+            bdir.mkdir(parents=True, exist_ok=True)
+            (bdir / f"{self.shots_path.stem}_{datetime.now():%Y%m%d-%H%M%S}_{secrets.token_hex(2)}.yaml").write_text(text)
+            tmp = self.shots_path.with_name(f".{self.shots_path.stem}.{secrets.token_hex(3)}.tmp")
+            tmp.write_text(new)
+            os.replace(tmp, self.shots_path)
+        self.scan(force=True)
+        return msg
+
+    @staticmethod
+    def entries(doc):
+        shots = doc.get("shots") or []
+        return [(str(e.get("id") or f"s{i + 1:02d}"), i, e) for i, e in enumerate(shots)]
+
+    def find(self, doc, base):
+        for sid, i, e in self.entries(doc):
+            if sid == base:
+                if "id" not in e:
+                    e.insert(0, "id", sid)        # pin auto ids so references keep working
+                return i, e
+        raise ValueError(f"no shot {base} in {self.shots_path.name}")
+
+    @staticmethod
+    def coerce(key, v):
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        if key == "seed":
+            return int(str(v).strip())
+        v = str(v).strip() if key != "scene" and key != "prompt" and key != "action" else str(v).rstrip()
+        if key == "at" and re.fullmatch(r"\d+(\.\d+)?", v):
+            return float(v)
+        if "\n" in v:
+            return LiteralScalarString(v + "\n")
+        return v
+
+    def edit_shot(self, base, version, fields):
+        bad = set(fields) - EDITABLE
+        if bad:
+            raise ValueError(f"can't edit {', '.join(sorted(bad))} here")
+
+        def change(doc):
+            i, e = self.find(doc, base)
+            for k, v in fields.items():
+                if k == "at" and i == 0:
+                    continue
+                v = self.coerce(k, v)
+                if v is None:
+                    e.pop(k, None)
+                else:
+                    e[k] = v
+            return f"Saved {base}."
+        return self.edit(version, change)
+
+    def add_shot(self, after, version):
+        pr = self.project
+        if not pr or after not in pr.groups:
+            raise ValueError(f"no shot {after}")
+        g = pr.groups[after]
+        mid = round((g[0].start + g[-1].end) / 2, 2)
+        taken = set(pr.groups)
+        new = next(f"{after}{c}" for c in "bcdefghijklmnopqrstuvwxyz" + "".join(map(str, range(2, 99)))
+                   if f"{after}{c}" not in taken)
+
+        def change(doc):
+            i, _ = self.find(doc, after)
+            m = CommentedMap()
+            m["id"], m["at"], m["scene"] = new, mid, ""
+            doc["shots"].insert(i + 1, m)
+            return f"Added {new} at {cg.fmt_t(mid)}, halfway through {after}."
+        return self.edit(version, change), new
+
+    def delete_shot(self, base, version):
+        def change(doc):
+            i, _ = self.find(doc, base)
+            del doc["shots"][i]
+            return f"Deleted {base}."
+        return self.edit(version, change)
+
+    def restore_take(self, clip_id, version):
+        n = self.nodes.get(clip_id)
+        if not n or n["type"] != "clip":
+            raise ValueError("pick a clip")
+        meta = json.loads(Path(n["paths"][0]["path"]).with_suffix(".json").read_text())
+        entry, base = meta.get("entry") or {}, meta.get("base")
+        if not entry or not base:
+            raise ValueError("this take has no record of its settings (it was made before clipgen kept one)")
+
+        def change(doc):
+            _, e = self.find(doc, base)
+            for k in [k for k in e if k != "id"]:
+                del e[k]
+            for k, v in entry.items():
+                if k != "id":
+                    e[k] = self.coerce(k, v) if isinstance(v, str) and k in EDITABLE else v
+            return None
+        self.edit(version, change)
+        sh = self.project.by_id.get(meta.get("shot")) if self.project else None
+        if sh and sh.hash == meta.get("hash"):
+            return f"Restored {base}'s take from {datetime.fromtimestamp(n['time']):%d %b %H:%M}; its clip is in use again."
+        return (f"Restored {base}'s settings from that take, but the clip doesn't match any more: something "
+                f"outside the shot changed (defaults, workflow, a still, or the shots around it).")
+
+    # ---- media
+    def node_path(self, nid):
+        n = self.nodes.get(nid)
+        if not n:
+            return None
+        for p in n["paths"]:
+            if Path(p["path"]).exists():
+                return Path(p["path"])
+        return None
+
+    def thumb(self, nid):
+        dst = self.work / "thumbs" / f"{nid}.jpg"
+        if dst.exists():
+            return dst
+        src = self.node_path(nid)
+        if not src:
+            return None
+        tmp = dst.with_name(f"{nid}_{secrets.token_hex(3)}.tmp.jpg")
+        pre = ["-ss", "0.3"] if src.suffix.lower() == ".mp4" else []
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", *pre, "-i", str(src), "-frames:v", "1",
+                            "-vf", "scale='min(400,iw)':-2", "-q:v", "4", str(tmp)],
+                           capture_output=True)
+        if r.returncode or not tmp.exists():
+            return src if src.suffix.lower() != ".mp4" else None
+        tmp.replace(dst)
+        return dst
+
+
+class JobLog:
+    """Collects a job's printed output; a carriage return updates the live line."""
+    def __init__(self, job):
+        self.job, self.buf = job, ""
+
+    def write(self, text):
+        for part in re.split(r"(\r|\n)", text):
+            if part == "\n":
+                if self.buf.strip():
+                    self.job["log"].append(self.buf.rstrip())
+                self.buf = ""
+                self.job["live"] = ""
+            elif part == "\r":
+                if self.buf.strip():
+                    self.job["live"] = self.buf.strip()
+                self.buf = ""
+            else:
+                self.buf += part
+        return len(text)
+
+    def flush(self):
+        pass
+
+    def finish(self):
+        if self.buf.strip():
+            self.job["log"].append(self.buf.rstrip())
+        self.buf = ""
+
+
+# ------------------------------------------------------------------- server
+
+CTYPE = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+         ".mp4": "video/mp4", ".html": "text/html; charset=utf-8"}
+
+
+def make_handler(board):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def send_json(self, obj, code=200):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def send_file(self, path, cache=True):
+            size = path.stat().st_size
+            ctype = CTYPE.get(path.suffix.lower(), "application/octet-stream")
+            rng = self.headers.get("Range")
+            start, end = 0, size - 1
+            m = re.match(r"bytes=(\d*)-(\d*)", rng or "")
+            if m and (m[1] or m[2]):
+                if m[1]:
+                    start = int(m[1])
+                    end = int(m[2]) if m[2] else size - 1
+                else:
+                    start = size - int(m[2])
+                end = min(end, size - 1)
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            else:
+                self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
+            self.end_headers()
+            with open(path, "rb") as f:
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+                    left -= len(chunk)
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            parts = [unquote(x) for x in u.path.split("/") if x]
+            if not parts:
+                return self.send_file(HERE / "board.html", cache=False)
+            if parts == ["api", "state"]:
+                q = parse_qs(u.query)
+                if q.get("v", [""])[0] == str(board.version):
+                    return self.send_json({"same": True, "version": board.version})
+                return self.send_json(board.snapshot())
+            if len(parts) == 3 and parts[:2] == ["api", "preview"]:
+                pv = board.preview(parts[2])
+                if pv:
+                    self.send_response(200)
+                    self.send_header("Content-Type", pv[0])
+                    self.send_header("Content-Length", str(len(pv[1])))
+                    self.send_header("Cache-Control", "max-age=600")
+                    self.end_headers()
+                    self.wfile.write(pv[1])
+                    return
+            if len(parts) == 4 and parts[:2] == ["api", "frame"] and parts[3].isdigit():
+                fr = board.frame(parts[2], int(parts[3]))
+                if fr:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Length", str(len(fr)))
+                    self.send_header("Cache-Control", "max-age=600")
+                    self.end_headers()
+                    self.wfile.write(fr)
+                    return
+            if parts == ["api", "jobs"]:
+                return self.send_json({"jobs": board.jobs_state()})
+            if len(parts) == 2 and parts[0] == "out":
+                p = board.out_file(parts[1])
+                if p:
+                    return self.send_file(p)
+            if len(parts) == 2 and parts[0] in ("file", "thumb"):
+                p = board.node_path(parts[1]) if parts[0] == "file" else board.thumb(parts[1])
+                if p:
+                    return self.send_file(p)
+            self.send_json({"error": "not found"}, 404)
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}")
+            except ValueError:
+                return self.send_json({"error": "bad json"}, 400)
+            path = urlparse(self.path).path
+            try:
+                if path == "/api/star":
+                    board.star(body["id"], bool(body.get("on")))
+                    msg = "ok"
+                elif path == "/api/note":
+                    board.note(body["id"], str(body.get("text", "")))
+                    msg = "ok"
+                elif path == "/api/candidate":
+                    board.candidate(body["shot"], body["id"], bool(body.get("on", True)))
+                    msg = "ok"
+                elif path == "/api/assign":
+                    msg = board.assign(body["shot"], body["id"])
+                elif path == "/api/render":
+                    board.enqueue("render", body["shot"])
+                    msg = f"Queued {body['shot']}."
+                elif path == "/api/join":
+                    board.enqueue("join")
+                    msg = "Queued a join."
+                elif path == "/api/cancel":
+                    msg = board.cancel(body["id"])
+                elif path == "/api/shot/edit":
+                    msg = board.edit_shot(body["base"], body.get("version"), body.get("fields") or {})
+                elif path == "/api/shot/add":
+                    msg, new = board.add_shot(body["after"], body.get("version"))
+                    return self.send_json({"ok": True, "message": msg, "new": new, "version": board.version})
+                elif path == "/api/shot/delete":
+                    msg = board.delete_shot(body["base"], body.get("version"))
+                elif path == "/api/take/restore":
+                    msg = board.restore_take(body["id"], body.get("version"))
+                elif path == "/api/rescan":
+                    board.scan(force=True)
+                    msg = "ok"
+                else:
+                    return self.send_json({"error": "not found"}, 404)
+            except (ValueError, KeyError, OSError, RuntimeError) as e:
+                return self.send_json({"error": str(e)}, 400)
+            self.send_json({"ok": True, "message": msg, "version": board.version})
+    return H
+
+
+def serve(shots, comfy=None, host="127.0.0.1", port=8765, interval=5.0):
+    board = Board(shots, comfy)
+    print("Indexing images…", flush=True)
+    board.scan(force=True)
+    imgs = sum(1 for n in board.nodes.values() if n["type"] == "image")
+    print(f"{imgs} images, {len(board.shots_json)} shots"
+          + (f"; ComfyUI folder: {board.comfy}" if board.comfy else
+             "; no ComfyUI folder (pass --comfy or set comfy: dir: in the shots file)"))
+    if board.project_error:
+        print(f"shot list problem: {board.project_error}")
+
+    def loop():
+        n = 0
+        while True:
+            time.sleep(interval)
+            n += 1
+            try:
+                board.scan()
+                if n % 3 == 1:
+                    board.recover()
+            except Exception as e:
+                print(f"rescan failed: {e}", file=sys.stderr)
+    threading.Thread(target=loop, daemon=True).start()
+    srv = ThreadingHTTPServer((host, port), make_handler(board))
+    print(f"Storyboard at http://{host}:{port}/  (Ctrl+C to stop)")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print()

@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Storyboard</title>
+<style>
+:root { --bg:#141619; --panel:#1c1f23; --panel2:#23272c; --line:#2e3339; --ink:#e9e6e1; --dim:#8d939a;
+  --clay:#d97757; --clay-soft:rgba(217,119,87,.18); --blue:#6b9bf0; --ok:#7fb77e; --warn:#e0b452;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace; }
+* { box-sizing:border-box; min-width:0; }
+html,body { height:100%; }
+body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
+  display:grid; grid-template-rows:auto auto minmax(0,1fr); overflow:hidden; }
+button,select,input,textarea { font:inherit; color:var(--ink); background:var(--panel2); border:1px solid var(--line); border-radius:6px; }
+button { padding:5px 11px; cursor:pointer; } button:hover:not(:disabled) { border-color:#4a5058; }
+button:disabled { opacity:.45; cursor:default; }
+button.primary { background:var(--clay); border-color:var(--clay); color:#1a1310; font-weight:600; }
+a { color:var(--clay); }
+:focus-visible { outline:2px solid var(--blue); outline-offset:1px; }
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+header { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:10px 16px; border-bottom:1px solid var(--line); }
+header h1 { margin:0; font-size:16px; font-weight:650; }
+header h1 b { color:var(--clay); font-weight:650; }
+#meta { color:var(--dim); }
+#search { width:240px; padding:5px 9px; }
+#status { margin-left:auto; color:var(--dim); max-width:46ch; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#status.err { color:var(--warn); }
+
+#jobs { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--dim); }
+#jobs b { color:var(--ink); font-weight:600; }
+#jobs button { padding:2px 9px; font-size:12.5px; }
+.jobbox { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:8px 10px; margin-top:8px; font-size:12.5px; }
+.jobbox .live { color:var(--clay); font-family:var(--mono); }
+.jobbox pre { margin:6px 0 0; max-height:180px; overflow:auto; font:11.5px/1.45 var(--mono); color:var(--dim); white-space:pre-wrap; }
+.jobbox .pv { display:block; width:100%; margin-top:8px; border-radius:6px; background:#0e1012; image-rendering:auto; }
+.bar { height:5px; background:var(--line); border-radius:3px; margin-top:6px; overflow:hidden; }
+.bar i { display:block; height:100%; background:var(--clay); }
+.card .pic .live { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+.st-done { color:var(--ok); } .st-failed { color:var(--warn); } .st-running,.st-cancelling { color:var(--clay); }
+
+#edit label { display:grid; grid-template-columns:104px minmax(0,1fr); gap:4px 10px; align-items:start; margin:6px 0; font-size:13px; }
+#edit label span { color:var(--dim); padding-top:6px; }
+#edit input, #edit select, #edit textarea { width:100%; padding:5px 8px; font-size:13.5px; }
+#edit textarea { min-height:0; font-family:inherit; }
+#edit input::placeholder, #edit textarea::placeholder { color:#6d737a; }
+.seedrow { display:flex; gap:6px; } .seedrow input { flex:1; }
+#editWarn { color:var(--warn); }
+button.danger { border-color:#7a4a3a; }
+
+/* storyboard strip */
+#strip { display:flex; align-items:flex-start; gap:8px; overflow-x:auto; padding:10px 16px 12px; border-bottom:1px solid var(--line); background:#17191c; }
+.card { flex:none; background:var(--panel); border:1px solid var(--line); border-radius:8px; overflow:hidden; cursor:pointer;
+  display:flex; flex-direction:column; }
+.card.sel { border-color:var(--clay); box-shadow:0 0 0 1px var(--clay); }
+.card.busy { border-color:var(--clay); }
+.card.busy .pic::after, .card.queued .pic::after { position:absolute; left:6px; bottom:5px; font-size:11px; background:rgba(0,0,0,.7); padding:1px 6px; border-radius:9px; }
+.card.busy .pic::after { content:"rendering…"; color:var(--clay); }
+.card.queued .pic::after { content:"queued"; color:var(--dim); }
+.card.drop { border-color:var(--blue); box-shadow:0 0 0 2px var(--blue); }
+.card .pic { position:relative; height:96px; background:#0e1012 center/cover no-repeat; }
+.card .pic .ref { position:absolute; inset:0; display:grid; place-items:center; color:var(--dim); font-size:12px; text-align:center; padding:6px; }
+.card .t { position:absolute; left:6px; top:5px; font:11px var(--mono); background:rgba(0,0,0,.55); padding:1px 5px; border-radius:4px; }
+.card .badges { position:absolute; right:5px; top:5px; display:flex; gap:4px; }
+.badge { font-size:11px; background:rgba(0,0,0,.6); padding:1px 6px; border-radius:9px; }
+.badge.clip { color:var(--ok); } .badge.prob { color:var(--warn); } .badge.cand { color:var(--blue); }
+.card .cap { padding:5px 8px 7px; font-size:12px; }
+.card .cap b { font-weight:600; }
+.card .cap span { color:var(--dim); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+/* main */
+main { display:grid; grid-template-columns:minmax(0,1fr) minmax(360px,460px); min-height:0; }
+#left { display:flex; flex-direction:column; min-height:0; border-right:1px solid var(--line); }
+#filters { display:flex; flex-wrap:wrap; gap:6px; padding:9px 14px; border-bottom:1px solid var(--line); }
+#filters button { padding:3px 10px; border-radius:14px; font-size:13px; }
+#filters button.on { background:var(--clay-soft); border-color:var(--clay); color:var(--ink); }
+#count { color:var(--dim); align-self:center; margin-left:auto; font-size:13px; }
+#gallery { flex:1; grid-auto-rows:max-content; overflow-y:auto; padding:12px 14px; display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; align-content:start; }
+.tile { position:relative; background:var(--panel); border:1px solid var(--line); border-radius:7px; overflow:hidden; cursor:pointer; }
+.tile.sel { border-color:var(--clay); box-shadow:0 0 0 1px var(--clay); }
+.tile.fam { border-color:#5a4a42; }
+.tile img { display:block; width:100%; aspect-ratio:1; object-fit:cover; background:#0e1012; }
+.tile .lbl { padding:4px 7px 5px; font-size:11.5px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tile .star { position:absolute; left:6px; top:4px; color:var(--clay); text-shadow:0 1px 2px #000; }
+.tile .kind { position:absolute; right:5px; top:5px; }
+.tile .use { position:absolute; left:5px; bottom:30px; color:var(--ok); }
+.empty { color:var(--dim); padding:30px 4px; grid-column:1/-1; }
+
+/* inspector */
+#insp { overflow-y:auto; padding:14px 16px 40px; }
+#insp h2 { font-size:15px; margin:0 0 2px; }
+#insp .sub { color:var(--dim); font-size:12.5px; margin-bottom:10px; word-break:break-all; }
+#insp .preview { width:100%; border-radius:8px; background:#0e1012; display:block; max-height:52vh; object-fit:contain; }
+.row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:10px 0; }
+.row select { padding:5px 6px; max-width:150px; }
+h3 { font-size:12.5px; color:var(--dim); font-weight:600; margin:18px 0 6px; }
+dl { display:grid; grid-template-columns:max-content 1fr; gap:3px 12px; margin:0; font-size:13px; }
+dt { color:var(--dim); } dd { margin:0; word-break:break-word; }
+.prompt { white-space:pre-wrap; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:8px 10px; font-size:13px; }
+textarea { width:100%; min-height:56px; padding:7px 9px; resize:vertical; }
+.hint { color:var(--dim); font-size:12.5px; }
+
+/* lineage */
+.lin { position:relative; display:flex; gap:26px; overflow-x:auto; padding:6px 2px 10px; }
+.lin svg { position:absolute; left:0; top:0; pointer-events:none; overflow:visible; }
+.col { display:flex; flex-direction:column; gap:8px; justify-content:center; flex:none; }
+.col h4 { margin:0; font-size:10.5px; color:var(--dim); font-weight:500; text-align:center; }
+.ln { width:96px; padding:0; border-radius:6px; overflow:hidden; background:var(--panel); text-align:left; }
+.ln img { display:block; width:100%; aspect-ratio:1; object-fit:cover; }
+.ln span { display:block; font-size:10.5px; padding:2px 5px 3px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.ln.self { border-color:var(--clay); box-shadow:0 0 0 1px var(--clay); }
+.ln.missing { height:86px; display:grid; place-items:center; font-size:10.5px; color:var(--dim); padding:4px; text-align:center; border-style:dashed; }
+.cands { display:grid; grid-template-columns:repeat(auto-fill,minmax(110px,1fr)); gap:8px; }
+.cand { background:var(--panel); border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+.cand.cur { border-color:var(--ok); }
+.cand img { display:block; width:100%; aspect-ratio:16/10; object-fit:cover; cursor:pointer; }
+.cand div { display:flex; gap:4px; padding:4px; } .cand button { flex:1; padding:2px 4px; font-size:12px; }
+@media (max-width:900px) { main { grid-template-columns:1fr; } #insp { border-top:1px solid var(--line); } body { overflow:auto; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Story<b>board</b></h1>
+  <span id="meta">loading…</span>
+  <input id="search" type="search" placeholder="Search prompts and file names">
+  <button id="rescan">Rescan</button>
+  <button id="joinBtn" title="Join every rendered shot with the song (missing shots become stills)">Join</button>
+  <span id="jobs"></span>
+  <span id="status"></span>
+</header>
+<div id="strip"></div>
+<main>
+  <div id="left">
+    <div id="filters"></div>
+    <div id="gallery"></div>
+  </div>
+  <aside id="insp"><p class="hint">Click an image to see where it came from, or a shot to see its candidates. Drag images onto a shot to collect candidates for it.</p></aside>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
+let S = null, N = {}, SH = {}, sel = null, selShot = null, filter = "all", query = "", busy = false;
+
+const FILTERS = [["all","All"],["gen","Generated"],["input","Inputs"],["still","Stills"],["clip","Clips"],["star","★ Starred"],["fam","Family of selected"]];
+$("filters").innerHTML = FILTERS.map(([k, l]) => `<button data-f="${k}">${l}</button>`).join("") + `<span id="count"></span>`;
+$("filters").onclick = e => { const b = e.target.closest("button"); if (b) { filter = b.dataset.f; drawGallery(); } };
+$("search").oninput = e => { query = e.target.value.toLowerCase(); drawGallery(); };
+$("rescan").onclick = () => post("/api/rescan", {}, "Rescanned.");
+
+function status(msg, err) { $("status").textContent = msg; $("status").className = err ? "err" : ""; $("status").title = msg; }
+
+async function load(force) {
+  if (busy) return;
+  busy = true;
+  try {
+    const r = await fetch(`/api/state?v=${force || !S ? "" : S.version}`);
+    const d = await r.json();
+    if (!d.same) {
+      S = d; N = Object.fromEntries(d.nodes.map(n => [n.id, n])); SH = Object.fromEntries(d.shots.map(s => [s.id, s]));
+      drawAll();
+    }
+  } catch (e) { status("Can't reach the board server. Is clipgen.py board still running?", true); }
+  busy = false;
+}
+async function post(url, body, ok) {
+  try {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (d.error) status(d.error, true); else status(ok || d.message);
+    await load(true);
+    return d;
+  } catch (e) { status("Request failed.", true); await load(true); return { error: "failed" }; }
+}
+
+// ---------- labels
+const kindOf = n => n.type === "clip" ? "clip" : (n.paths.find(p => p.kind === "still") ? "still" : n.paths[0].kind);
+const fileName = n => n.paths[0].rel.split("/").pop();
+function shortLabel(n) {
+  if (!n) return "";
+  if (n.type === "clip") return `clip ${n.shot}`;
+  return fileName(n).replace(/\.(png|jpe?g|webp)$/i, "").replace(/^ComfyUI_/, "") + (n.meta && n.meta.seed != null ? ` · ${n.meta.seed}` : "");
+}
+function modelOf(n) {
+  const m = n && n.meta && (n.meta.models || []).find(x => x.role === "model");
+  return m ? m.name.replace(/\.(safetensors|gguf|ckpt)$/, "") : "";
+}
+function inShots(id) {
+  const out = [];
+  for (const s of S.shots) {
+    if (s.image.id === id) out.push([s.id, "start frame"]);
+    if (s.clip === id) out.push([s.id, "clip"]);
+    if ((S.board.cand[s.id] || []).includes(id)) out.push([s.id, "candidate"]);
+  }
+  return out;
+}
+
+// ---------- strip
+function drawStrip() {
+  const shots = S.shots;
+  if (!shots.length) { $("strip").innerHTML = `<div class="hint">${esc(S.project.error ? "Shot list problem: " + S.project.error : "No shots.")}</div>`; return; }
+  $("strip").innerHTML = shots.map(s => {
+    const w = Math.round(Math.min(330, Math.max(150, (s.end - s.start) * 34)));
+    const picId = s.image.id || s.clip;
+    const pic = picId ? `style="background-image:url('/thumb/${esc(picId)}')"` : "";
+    const inner = picId ? "" : `<div class="ref">${esc(s.image.kind === "file" ? (s.image.exists ? "" : "no still yet\n" + s.image.rel) : s.image.text || "")}</div>`;
+    const nc = (S.board.cand[s.id] || []).length;
+    return `<div class="card ${selShot === s.id ? "sel" : ""}" data-shot="${esc(s.id)}" style="width:${w}px">
+      <div class="pic" ${pic}>${inner}<span class="t">${fmt(s.start)}</span>
+        <span class="badges">${nc ? `<span class="badge cand" title="candidates">${nc}</span>` : ""}${s.clip ? `<span class="badge clip" title="clip rendered">▶</span>` : s.ready && s.ready.state === "pending" ? `<span class="badge" title="running in ComfyUI">…</span>` : ""}${s.problem ? `<span class="badge prob" title="${esc(s.problem)}">!</span>` : ""}</span></div>
+      <div class="cap"><b>${esc(s.id)}</b> <span>${esc(s.lyrics || s.scene || (s.workflow === "reuse" ? s.image.text : "—"))}</span></div></div>`;
+  }).join("");
+}
+const unsaved = () => editDirty && (status(`Unsaved changes to ${editDirty}: save or revert them first.`, true), true);
+$("strip").onclick = e => { const c = e.target.closest(".card"); if (c && !unsaved()) { selShot = c.dataset.shot; sel = { shot: selShot }; drawAll(); } };
+$("strip").addEventListener("dragover", e => { const c = e.target.closest(".card"); if (c) { e.preventDefault(); c.classList.add("drop"); } });
+$("strip").addEventListener("dragleave", e => { const c = e.target.closest(".card"); if (c) c.classList.remove("drop"); });
+$("strip").addEventListener("drop", e => {
+  const c = e.target.closest(".card"); if (!c) return;
+  e.preventDefault(); c.classList.remove("drop");
+  const id = e.dataTransfer.getData("text/plain");
+  if (N[id] && N[id].type === "image") post("/api/candidate", { shot: c.dataset.shot, id, on: true }, `Added to ${c.dataset.shot}'s candidates.`);
+});
+
+// ---------- gallery
+function family(id) {
+  const out = new Set([id]); const up = [id], down = [id];
+  while (up.length) for (const p of (N[up.pop()]?.parents || [])) if (p.id && !out.has(p.id)) { out.add(p.id); up.push(p.id); }
+  while (down.length) for (const c of (N[down.pop()]?.children || [])) if (!out.has(c)) { out.add(c); down.push(c); }
+  return out;
+}
+function drawGallery() {
+  document.querySelectorAll("#filters button").forEach(b => b.classList.toggle("on", b.dataset.f === filter));
+  const fam = sel && sel.id ? family(sel.id) : null;
+  const list = S.nodes.filter(n => {
+    const k = kindOf(n);
+    if (filter === "gen" && !(n.meta && n.type === "image")) return false;
+    if (filter === "input" && k !== "input") return false;
+    if (filter === "still" && k !== "still") return false;
+    if (filter === "clip" && n.type !== "clip") return false;
+    if (filter === "star" && !S.board.stars[n.id]) return false;
+    if (filter === "fam" && !(fam && fam.has(n.id))) return false;
+    if (query) {
+      const hay = ((n.meta?.prompt || "") + " " + n.paths.map(p => p.rel).join(" ") + " " + (S.board.notes[n.id] || "") + " " + (n.shot || "")).toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+  $("count").textContent = `${list.length} of ${S.nodes.length}`;
+  const startOf = {};
+  for (const s of S.shots) if (s.image.id) (startOf[s.image.id] ||= []).push(s.id);
+  $("gallery").innerHTML = list.length ? list.slice(0, 1500).map(n => `
+    <div class="tile ${sel && sel.id === n.id ? "sel" : fam && fam.has(n.id) ? "fam" : ""}" draggable="${n.type === "image"}" data-id="${n.id}" title="${esc(n.paths[0].rel + (modelOf(n) ? "\n" + modelOf(n) : ""))}">
+      <img loading="lazy" src="/thumb/${n.id}" alt="">
+      ${S.board.stars[n.id] ? `<span class="star">★</span>` : ""}
+      ${n.type === "clip" ? `<span class="badge clip kind">▶ ${esc(n.shot)}</span>` : n.children.length ? `<span class="badge kind" title="used by ${n.children.length}">↳${n.children.length}</span>` : ""}
+      ${startOf[n.id] ? `<span class="badge use" title="start frame of">◼ ${esc(startOf[n.id].join(", "))}</span>` : ""}
+      <div class="lbl">${esc(shortLabel(n))}</div></div>`).join("")
+    : `<div class="empty">${S.project.comfy ? "Nothing matches." : "No ComfyUI folder: start the board with --comfy pointing at your ComfyUI folder."}</div>`;
+}
+$("gallery").onclick = e => { const t = e.target.closest(".tile"); if (t && !unsaved()) { sel = { id: t.dataset.id }; drawGallery(); drawInsp(); } };
+$("gallery").addEventListener("dragstart", e => { const t = e.target.closest(".tile"); if (t) e.dataTransfer.setData("text/plain", t.dataset.id); });
+
+// ---------- inspector
+function shotSelect(id) {
+  const opts = S.shots.filter(s => s.assignable).map(s => `<option ${s.id === selShot ? "selected" : ""}>${esc(s.id)}</option>`).join("");
+  return opts ? `<select id="asShot" aria-label="Shot">${opts}</select>
+    <button id="addCand">Add as candidate</button><button class="primary" id="useIt">Use as start frame</button>` : "";
+}
+function drawInsp() {
+  const el = $("insp");
+  if (!sel) return;
+  if (sel.shot) return drawShot(SH[sel.shot]);
+  const n = N[sel.id];
+  if (!n) { el.innerHTML = `<p class="hint">That image is gone (moved or deleted).</p>`; return; }
+  const m = n.meta || {};
+  const media = n.type === "clip"
+    ? `<video class="preview" src="/file/${n.id}" controls loop muted autoplay playsinline></video>`
+    : `<img class="preview" src="/file/${n.id}" alt="">`;
+  const models = (m.models || []).map(x => `${esc(x.name)} <span class="hint">(${esc(x.role)})</span>`).join("<br>");
+  const uses = inShots(n.id);
+  el.innerHTML = `
+    <h2>${esc(n.type === "clip" ? "Clip for " + n.shot : fileName(n))}</h2>
+    <div class="sub">${n.paths.map(p => esc(p.rel)).join("<br>")}</div>
+    ${media}
+    <div class="row">
+      <button id="star">${S.board.stars[n.id] ? "★ Starred" : "☆ Star"}</button>
+      ${n.type === "image" ? shotSelect() : ""}
+    </div>
+    ${n.type === "clip" && !n.current ? `<div class="row"><span class="hint">An older take of ${esc(n.base)}.</span>${n.restorable ? `<button data-restore="${esc(n.id)}">Restore this take</button>` : ""}</div>` : ""}
+    ${uses.length ? `<div class="hint">In shots: ${uses.map(([s, r]) => `<a href="#" data-goshot="${esc(s)}">${esc(s)}</a> (${r})`).join(", ")}</div>` : ""}
+    <h3>Made from → this → used by</h3>
+    <div class="lin" id="lin"></div>
+    ${m.prompt ? `<h3>Prompt</h3><div class="prompt">${esc(m.prompt)}</div>` : ""}
+    ${m.negative ? `<h3>Negative</h3><div class="prompt">${esc(m.negative)}</div>` : ""}
+    <h3>Details</h3>
+    <dl>
+      ${n.w ? `<dt>Size</dt><dd>${n.w}×${n.h}</dd>` : ""}
+      <dt>Made</dt><dd>${new Date(n.time * 1000).toLocaleString()}</dd>
+      ${models ? `<dt>Models</dt><dd>${models}</dd>` : ""}
+      ${(m.loras || []).length ? `<dt>LoRAs</dt><dd>${m.loras.map(esc).join("<br>")}</dd>` : ""}
+      ${m.seed != null ? `<dt>Seed</dt><dd>${esc(m.seed)}</dd>` : ""}
+      ${m.steps != null ? `<dt>Steps · CFG</dt><dd>${esc(m.steps)} · ${esc(m.cfg ?? "—")} ${m.sampler ? "· " + esc(m.sampler) : ""} ${m.scheduler ? "/ " + esc(m.scheduler) : ""}</dd>` : ""}
+      ${m.latent ? `<dt>Latent</dt><dd>${esc(m.latent)}</dd>` : ""}
+      ${m.workflow ? `<dt>Workflow</dt><dd>${esc(m.workflow)} · ${esc(m.frames)} frames</dd>` : ""}
+      ${(m.loads || []).length ? `<dt>Loaded</dt><dd>${m.loads.map(l => esc(l.name) + ` <span class="hint">(${esc(l.title)})</span>`).join("<br>")}</dd>` : ""}
+      ${!n.meta && n.type === "image" ? `<dt>Workflow</dt><dd class="hint">none in this file (an upload, or saved without metadata)</dd>` : ""}
+    </dl>
+    <h3>Note</h3>
+    <textarea id="note" placeholder="Why you like it, what to fix…">${esc(S.board.notes[n.id] || "")}</textarea>`;
+  $("star").onclick = () => post("/api/star", { id: n.id, on: !S.board.stars[n.id] });
+  $("note").onchange = e => post("/api/note", { id: n.id, text: e.target.value }, "Note saved.");
+  if ($("useIt")) {
+    $("asShot").onchange = e => { selShot = e.target.value; drawStrip(); };
+    $("addCand").onclick = () => post("/api/candidate", { shot: $("asShot").value, id: n.id, on: true }, `Added to ${$("asShot").value}'s candidates.`);
+    $("useIt").onclick = () => post("/api/assign", { shot: $("asShot").value, id: n.id });
+  }
+  drawLineage(n.id);
+}
+function renderBox(s) {
+  const r = s.ready || {};
+  if (r.state === "rendered") return `<span class="st-done">Rendered.</span> <span class="hint">For another take, change <code>seed:</code> for ${esc(s.base)} in the shot list; the board picks it up.</span>`;
+  if (r.state === "pending") return `<span class="st-running">Still running in ComfyUI</span> <span class="hint">from an earlier session; the board collects the clip when it finishes.</span>`;
+  if (r.state === "blocked") return `<span class="st-failed">Can't render yet:</span> ${esc(r.reason)}`;
+  const also = (r.also || []).length ? `<div class="hint">Renders ${r.also.map(esc).join(", ")} first, because this shot starts from ${r.also.length > 1 ? "their" : "its"} frames.</div>` : "";
+  const src = r.source ? `<div class="hint">This shot reuses ${esc(r.source)}; rendering makes that clip.</div>` : "";
+  return `<button class="primary" data-render="${esc(s.id)}">Render clip</button>${also}${src}`;
+}
+function drawShot(s) {
+  const el = $("insp");
+  if (!s) { el.innerHTML = `<p class="hint">That shot is no longer in the shot list.</p>`; return; }
+  const cands = S.board.cand[s.id] || [];
+  const still = s.image.id ? N[s.image.id] : null;
+  el.innerHTML = `
+    <h2>${esc(s.id)}</h2>
+    <div class="sub">${fmt(s.start)} – ${fmt(s.end)} · ${(s.end - s.start).toFixed(2)} s · ${esc(s.workflow)}</div>
+    ${s.problem ? `<div class="hint" style="color:var(--warn)">${esc(s.problem)}</div>` : ""}
+    ${s.clip ? `<video class="preview" src="/file/${s.clip}" controls loop muted autoplay playsinline></video>`
+             : still ? `<img class="preview" src="/file/${still.id}" alt="" data-go="${still.id}" style="cursor:pointer">` : ""}
+    <h3>Clip</h3>
+    <div id="renderBox">${renderBox(s)}</div>
+    <div id="jobpanel"></div>
+    ${takesHtml(s)}
+    <h3>Edit shot</h3>
+    ${editForm(s)}
+    <h3>Start frame</h3>
+    <div>${s.image.kind === "file" ? (still ? `<a href="#" data-go="${still.id}">${esc(s.image.rel)}</a>` : `${esc(s.image.rel)} <span class="hint">(not there yet)</span>`) : esc(s.image.text || "none")}</div>
+    ${s.clip ? `<div class="row"><button data-go="${s.clip}">Clip's ancestry</button></div>` : ""}
+    ${s.lyrics ? `<h3>Sung</h3><div>${esc(s.lyrics)}</div>` : ""}
+    ${s.scene ? `<h3>Scene</h3><div>${esc(s.scene)}</div>` : ""}
+    ${s.prompt ? `<h3>Video prompt</h3><div class="prompt">${esc(s.prompt)}</div>` : ""}
+    <h3>Candidates</h3>
+    ${cands.length ? `<div class="cands">${cands.map(id => `
+      <div class="cand ${s.image.id === id ? "cur" : ""}"><img src="/thumb/${esc(id)}" data-go="${esc(id)}" alt="" title="${esc(N[id] ? N[id].paths[0].rel : "gone")}">
+        <div>${s.assignable ? `<button data-use="${esc(id)}" ${s.image.id === id ? "disabled" : ""}>${s.image.id === id ? "In use" : "Use"}</button>` : ""}<button data-drop="${esc(id)}" title="Remove from candidates">✕</button></div></div>`).join("")}</div>`
+      : `<p class="hint">Drag images from the gallery onto this shot in the strip to collect candidates.</p>`}
+    ${!s.assignable && s.image.kind !== "file" ? `<p class="hint">This shot's start frame is ${esc(s.image.text)}. To give it a still of its own, set image: in the shot list.</p>` : ""}`;
+  pollJobs();
+  wireForm(s);
+}
+const FIELDS = [["at", "Starts at", "text", "12.5 · 1:02.5 · line 4 -0.2 · bar 9.3"], ["workflow", "Workflow", "select"],
+  ["image", "Start frame", "text", "stills/{id}.png · @prev.last · @v1.at:1.5"], ["scene", "Scene", "area"],
+  ["prompt", "Prompt", "area"], ["negative", "Negative", "text"], ["seed", "Seed", "seed"],
+  ["like", "Like shot", "text", "another shot's id"], ["reuse", "Reuse clip of", "text", "@v2"]];
+let editDirty = null;
+function takesHtml(s) {
+  const takes = S.nodes.filter(n => n.type === "clip" && n.base === s.base).sort((a, b) => b.time - a.time);
+  if (!takes.length) return "";
+  return `<h3>Takes</h3><div class="cands">${takes.map(n => `
+    <div class="cand ${n.current ? "cur" : ""}"><img src="/thumb/${esc(n.id)}" data-go="${esc(n.id)}" alt="" title="${esc(n.meta.prompt || "")}">
+      <span class="hint" style="display:block;padding:3px 6px 0">${esc(n.shot)} · seed ${esc(n.meta.seed ?? "?")}<br>${new Date(n.time * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}</span>
+      <div>${n.current ? `<button disabled>In use</button>` : n.restorable ? `<button data-restore="${esc(n.id)}" title="Put this take's settings back in the shot list">Restore</button>` : `<button disabled title="made before clipgen kept a record of its settings">No record</button>`}</div></div>`).join("")}</div>`;
+}
+function editForm(s) {
+  if (!S.yaml.editable) return `<p class="hint">To edit shots here, install ruamel.yaml where the board runs: <code>pip install ruamel.yaml</code></p>`;
+  const rows = FIELDS.map(([k, label, type, hint]) => {
+    const own = s.own[k], inh = s.eff[k];
+    const ph = inh != null && inh !== "" ? `inherits: ${inh}` : (hint || "");
+    const v = own != null ? String(own) : "";
+    let input;
+    if (type === "area") input = `<textarea name="${k}" rows="${k === "prompt" ? 3 : 2}" placeholder="${esc(ph)}">${esc(v)}</textarea>`;
+    else if (type === "select") input = `<select name="${k}"><option value="">${esc(inh != null ? "inherits: " + inh : "—")}</option>${S.yaml.workflows.map(w => `<option ${own === w ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>`;
+    else if (type === "seed") input = `<span class="seedrow"><input name="seed" inputmode="numeric" value="${esc(v)}" placeholder="${esc(ph)}"><button type="button" data-dice title="Pick a new random seed">New</button></span>`;
+    else input = `<input name="${k}" value="${esc(v)}" placeholder="${esc(ph)}" ${k === "at" && s.first ? "disabled title='The first shot always starts at 0:00'" : ""}>`;
+    return `<label><span>${label}</span>${input}</label>`;
+  }).join("");
+  return `<form id="edit" data-base="${esc(s.base)}" data-version="${esc(S.yaml.version)}">${rows}
+    <div id="editWarn" class="hint"></div>
+    <div class="row"><button type="submit" class="primary" id="saveEdit" disabled>Save</button><button type="button" id="revertEdit" disabled>Revert</button>
+      <span style="flex:1"></span><button type="button" id="addShot">Add shot after</button><button type="button" id="delShot" class="danger">Delete shot</button></div>
+    <div class="hint">Empty fields inherit from defaults: or like:. Saving writes ${esc(S.project.name)} (comments kept, a backup goes to .clipgen/yaml_backups).</div></form>`;
+}
+function wireForm(s) {
+  const f = $("edit"); if (!f) return;
+  const orig = Object.fromEntries(FIELDS.map(([k]) => [k, f.elements[k] ? f.elements[k].value : ""]));
+  const dirty = () => { editDirty = s.base; $("saveEdit").disabled = $("revertEdit").disabled = false; };
+  f.oninput = dirty;
+  f.querySelector("[data-dice]").onclick = () => { f.elements.seed.value = Math.floor(Math.random() * 2 ** 31); dirty(); };
+  $("revertEdit").onclick = () => { editDirty = null; drawInsp(); };
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const fields = {};
+    for (const [k] of FIELDS) if (f.elements[k] && f.elements[k].value !== orig[k]) fields[k] = f.elements[k].value;
+    if (!Object.keys(fields).length) return;
+    const d = await post("/api/shot/edit", { base: s.base, version: f.dataset.version, fields });
+    if (!d.error) { editDirty = null; drawInsp(); }
+  };
+  $("addShot").onclick = async () => {
+    if (editDirty) return status("Save or revert your changes first.", true);
+    const d = await post("/api/shot/add", { after: s.base, version: f.dataset.version });
+    if (d.new) { selShot = d.new; sel = { shot: d.new }; drawAll(); }
+  };
+  $("delShot").onclick = async e => {
+    if (e.target.dataset.sure !== "1") { e.target.dataset.sure = "1"; e.target.textContent = `Really delete ${s.base}?`; return; }
+    const prev = S.shots[Math.max(0, S.shots.findIndex(x => x.base === s.base) - 1)];
+    const d = await post("/api/shot/delete", { base: s.base, version: f.dataset.version });
+    if (!d.error) { editDirty = null; selShot = prev && prev.base !== s.base ? prev.id : null; sel = selShot ? { shot: selShot } : null; drawAll(); }
+  };
+}
+$("insp").onclick = e => {
+  const t = e.target.closest("[data-go],[data-use],[data-drop],[data-goshot],[data-render],[data-cancel],[data-restore]");
+  if (!t) return;
+  e.preventDefault();
+  if ((t.dataset.go || t.dataset.goshot) && unsaved()) return;
+  if (t.dataset.go) { sel = { id: t.dataset.go }; drawGallery(); drawInsp(); }
+  else if (t.dataset.goshot) { selShot = t.dataset.goshot; sel = { shot: selShot }; drawAll(); }
+  else if (t.dataset.render) { post("/api/render", { shot: t.dataset.render }); setTimeout(pollJobs, 300); }
+  else if (t.dataset.cancel) post("/api/cancel", { id: t.dataset.cancel });
+  else if (t.dataset.restore) { if (editDirty) return status("Save or revert your changes first.", true); post("/api/take/restore", { id: t.dataset.restore, version: S.yaml.version }); }
+  else if (t.dataset.use) post("/api/assign", { shot: sel.shot, id: t.dataset.use });
+  else if (t.dataset.drop) post("/api/candidate", { shot: sel.shot, id: t.dataset.drop, on: false }, "Removed.");
+};
+
+function drawLineage(id) {
+  const depth = new Map([[id, 0]]), missing = {};
+  let frontier = [id];
+  for (let d = 1; d <= 8 && frontier.length; d++) {
+    const nxt = [];
+    for (const x of frontier) for (const p of (N[x]?.parents || [])) {
+      const pid = p.id && N[p.id] ? p.id : "m:" + (p.name || p.id || "?");
+      if (!N[pid]) missing[pid] = p;
+      if (!depth.has(pid)) { depth.set(pid, d); nxt.push(pid); }
+    }
+    frontier = nxt;
+  }
+  const maxD = Math.max(...depth.values());
+  const cols = [];
+  for (let d = maxD; d >= 1; d--) cols.push({ title: d === 1 ? "made from" : `${d} back`, ids: [...depth].filter(([, v]) => v === d).map(([k]) => k) });
+  cols.push({ title: "this", ids: [id] });
+  const kids = N[id].children;
+  if (kids.length) cols.push({ title: "used by", ids: kids });
+  const node = k => {
+    if (missing[k]) return `<div class="ln missing" data-k="${esc(k)}" title="${esc(missing[k].name || "")}">${esc(missing[k].name ? "not found:\n" + missing[k].name : "unknown")}</div>`;
+    const n = N[k];
+    return `<button class="ln ${k === id ? "self" : ""}" data-go="${esc(k)}" data-k="${esc(k)}" title="${esc(n.paths[0].rel + (modelOf(n) ? "\n" + modelOf(n) : ""))}"><img src="/thumb/${esc(k)}" alt=""><span>${esc(shortLabel(n))}</span></button>`;
+  };
+  const lin = $("lin");
+  lin.innerHTML = `<svg></svg>` + cols.map(c => `<div class="col"><h4>${c.title}</h4>${c.ids.map(node).join("")}</div>`).join("");
+  requestAnimationFrame(() => {
+    const box = lin.getBoundingClientRect(), svg = lin.querySelector("svg");
+    svg.setAttribute("width", lin.scrollWidth); svg.setAttribute("height", lin.scrollHeight);
+    const pos = k => { const e = lin.querySelector(`[data-k="${CSS.escape(k)}"]`); if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left - box.left + lin.scrollLeft, r: r.right - box.left + lin.scrollLeft, y: r.top - box.top + r.height / 2 }; };
+    let paths = "";
+    const edge = (from, to, label) => {
+      const a = pos(from), b = pos(to); if (!a || !b) return;
+      const mx = (a.r + b.l) / 2;
+      paths += `<path d="M${a.r},${a.y} C${mx},${a.y} ${mx},${b.y} ${b.l},${b.y}" fill="none" stroke="#6a5f58" stroke-width="1.5"><title>${esc(label)}</title></path>`;
+    };
+    for (const [k] of depth) if (N[k]) for (const p of N[k].parents) {
+      const pid = p.id && N[p.id] ? p.id : "m:" + (p.name || p.id || "?");
+      if (depth.has(pid)) edge(pid, k, p.via);
+    }
+    for (const c of kids) edge(id, c, "");
+    svg.innerHTML = paths;
+  });
+}
+
+function drawAll() {
+  const p = S.project;
+  $("meta").textContent = `${p.name}${p.song ? " · " + p.song + " · " + fmt(p.duration) : ""} · ${S.shots.length} shots · ${S.nodes.length} images and clips`;
+  if (p.error) status("Shot list: " + p.error, true);
+  drawStrip(); drawGallery();
+  const a = document.activeElement, typing = $("insp").contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+  if (!typing && !editDirty) drawInsp();
+  const f = $("edit");
+  if (f && $("editWarn")) $("editWarn").textContent = f.dataset.version !== S.yaml.version
+    ? `${S.project.name} changed on disk. Revert to load it; saving now would be refused.` : "";
+}
+// ---------- jobs
+let J = [], jobStates = {};
+const dur = sec => sec < 60 ? `${Math.round(sec)} s` : `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, "0")}`;
+const jobName = j => j.kind === "join" ? "join" : j.shot;
+async function pollJobs() {
+  try { J = (await (await fetch("/api/jobs")).json()).jobs; } catch (e) { return; }
+  let finished = false;
+  for (const j of J) { if (jobStates[j.id] && jobStates[j.id] !== j.state && ["done", "failed", "cancelled"].includes(j.state)) finished = j; jobStates[j.id] = j.state; }
+  const run = J.find(j => j.state === "running" || j.state === "cancelling");
+  const queued = J.filter(j => j.state === "queued");
+  const lastJoin = [...J].reverse().find(j => j.kind === "join" && j.state === "done" && j.result);
+  const step = j => j.progress && j.progress[1] ? ` · step ${j.progress[0]}/${j.progress[1]}` : "";
+  $("jobs").innerHTML = (run ? `<span><b>${run.state === "cancelling" ? "Stopping" : "Rendering"} ${esc(run.kind === "join" ? "join" : run.cur || run.shot)}</b> · ${dur(Date.now() / 1000 - run.t0)}${step(run)}</span><button data-cancel="${run.id}">Cancel</button>` : "")
+    + (queued.length ? `<span>${queued.length} queued</span>` : "")
+    + (!run && lastJoin ? `<a href="/out/${encodeURIComponent(lastJoin.result)}" target="_blank" rel="noopener">${esc(lastJoin.result)}</a>` : "");
+  updateAnim(run);
+  const animating = !!(anim && run && anim.job === run.id), animFirst = animating ? anim.urls[0] : null;
+  const busy = {};
+  for (const j of J) if (j.kind === "render" && ["queued", "running", "cancelling"].includes(j.state)) {
+    busy[j.shot] = j.state === "queued" ? "queued" : "busy";
+    if (j.state !== "queued" && j.cur) busy[j.cur] = "busy";
+  }
+  document.querySelectorAll(".card").forEach(c => {
+    const k = c.dataset.shot;
+    c.classList.toggle("busy", busy[k] === "busy"); c.classList.toggle("queued", busy[k] === "queued");
+    const mine = run && run.kind === "render" && run.cur === k;
+    const live = mine && (animating ? animFirst : run.pvn ? `/api/preview/${run.id}?n=${run.pvn}` : null);
+    let im = c.querySelector(".live");
+    if (live) {
+      if (!im) { im = document.createElement("img"); im.className = "live"; im.alt = ""; c.querySelector(".pic").prepend(im); }
+      if (animating) im.dataset.anim = run.id; else { delete im.dataset.anim; if (im.dataset.src !== live) { im.dataset.src = live; im.src = live; } }
+    }
+    else if (im) im.remove();
+  });
+  document.querySelectorAll("[data-render]").forEach(b => { b.disabled = !!busy[b.dataset.render]; b.textContent = busy[b.dataset.render] === "queued" ? "Queued" : busy[b.dataset.render] ? "Rendering…" : "Render clip"; });
+  const panel = $("jobpanel");
+  if (panel && sel && sel.shot) {
+    const j = [...J].reverse().find(x => x.kind === "render" && x.shot === sel.shot);
+    const html = j ? `<div class="jobbox"><span class="st-${j.state}">${esc(j.state)}</span>${j.t0 ? " · " + dur((j.t1 || Date.now() / 1000) - j.t0) : ""}
+      ${["queued", "running"].includes(j.state) ? ` <button data-cancel="${j.id}">Cancel</button>` : ""}
+      ${j.cur && j.cur !== j.shot && ["running", "cancelling"].includes(j.state) ? ` · now ${esc(j.cur)}` : ""}${step(j)}
+      ${["running", "cancelling"].includes(j.state) && j.progress && j.progress[1] ? `<div class="bar"><i style="width:${Math.round(100 * j.progress[0] / j.progress[1])}%"></i></div>` : ""}
+      ${["running", "cancelling"].includes(j.state) && anim && anim.job === j.id ? `<img class="pv" alt="Sampler preview" data-anim="${j.id}" src="${anim.urls[0]}"><div class="hint">${anim.urls.length} of ${j.anim.length} frames · looping at ${j.anim.rate} fps</div>`
+        : ["running", "cancelling"].includes(j.state) && j.pvn ? `<img class="pv" alt="Sampler preview" src="/api/preview/${j.id}?n=${j.pvn}">` : ""}
+      ${j.live ? `<div class="live">${esc(j.live)}</div>` : ""}<pre>${esc(j.log.join("\n"))}</pre></div>` : "";
+    if (panel.dataset.html !== html) {
+      panel.dataset.html = html; panel.innerHTML = html;
+      const pre = panel.querySelector("pre"); if (pre) pre.scrollTop = pre.scrollHeight;
+    }
+  }
+  if (finished) { status(`${jobName(finished)}: ${finished.state}${finished.result ? " → " + finished.result : ""}`, finished.state !== "done"); load(true); }
+}
+// animated previews: VideoHelperSuite sends the frames one by one; play them as a loop
+let anim = null;
+const imgCache = new Map();
+function updateAnim(run) {
+  const fv = run && run.kind === "render" && run.anim && run.fv ? run.fv : null;
+  if (!fv || Object.keys(fv).length < 2) { anim = null; return; }
+  if (!anim || anim.job !== run.id) { anim = { job: run.id }; imgCache.clear(); }
+  anim.urls = Object.keys(fv).map(Number).sort((a, b) => a - b).map(i => `/api/frame/${run.id}/${i}?v=${fv[i]}`);
+  anim.rate = run.anim.rate;
+  for (const u of anim.urls) if (!imgCache.has(u)) { const im = new Image(); im.src = u; imgCache.set(u, im); }
+}
+(function animTick(now) {
+  if (anim && anim.urls.length > 1) {
+    const u = anim.urls[Math.floor(now * anim.rate / 1000) % anim.urls.length];
+    if (imgCache.get(u)?.complete) document.querySelectorAll(`[data-anim="${anim.job}"]`).forEach(el => { if (el.getAttribute("src") !== u) el.src = u; });
+  }
+  requestAnimationFrame(animTick);
+})(0);
+$("jobs").onclick = e => { const b = e.target.closest("[data-cancel]"); if (b) post("/api/cancel", { id: b.dataset.cancel }); };
+$("joinBtn").onclick = () => { post("/api/join", {}); setTimeout(pollJobs, 300); };
+
+load(true);
+setInterval(load, 4000);
+(function tick() { pollJobs().finally(() => setTimeout(tick, J.some(j => j.state === "running") ? 700 : 2000)); })();
+}
+</script>
+</body>
+</html>

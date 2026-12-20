@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lyric tapper</title>
+<meta name="claude:search" content="A tool for timing song lyrics: open an audio file, paste the lyrics and hold the space bar while each line is sung. It shows a waveform with the timed lines and exports an LRC lyrics file with start and end times. Dark interface with an orange accent; similar to a karaoke or subtitle timing editor.">
+<style>
+  :root {
+    --bg: #15171a; --panel: #1d2024; --line: #2c3036; --text: #e8e6e3; --dim: #8b9097;
+    --accent: #d97757; --accent-soft: rgba(217,119,87,.28); --sel: #5b8def; --sel-soft: rgba(91,141,239,.30);
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 15px; font-weight: 600; margin: 0 8px 0 0; letter-spacing: .02em; }
+  h1 span { color: var(--accent); }
+  label.ctl { color: var(--dim); display: flex; align-items: center; gap: 6px; }
+  button, select, input[type=number] {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+    padding: 5px 10px; font: inherit; cursor: pointer;
+  }
+  input[type=number] { width: 70px; cursor: text; }
+  button:hover { border-color: #444a52; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #1a1a1a; font-weight: 600; }
+  input[type=file] { display: none; }
+  #time { font-family: var(--mono); font-size: 15px; min-width: 120px; }
+  main { display: grid; grid-template-columns: minmax(260px, 1fr) 2fr; gap: 0; flex: 1; min-height: 300px; }
+  .left { overflow-y: auto; }
+  #wave { padding: 10px 18px 6px; border-bottom: 1px solid var(--line); }
+  canvas { display: block; width: 100%; border-radius: 6px; background: var(--panel); }
+  #overview { height: 44px; margin-bottom: 8px; cursor: pointer; }
+  #zoom { height: 120px; cursor: crosshair; }
+  .left { border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 12px 18px; gap: 8px; min-height: 0; }
+  textarea { flex: 1; min-height: 140px; resize: none; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 10px; font: 13px/1.5 var(--mono); }
+  .right { overflow-y: auto; padding: 6px 0; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 5px 10px; border-bottom: 1px solid #23262b; white-space: nowrap; }
+  td.n { color: var(--dim); text-align: right; width: 40px; font-family: var(--mono); }
+  td.t { font-family: var(--mono); width: 86px; color: var(--dim); }
+  td.t.set { color: var(--text); }
+  td.txt { white-space: normal; width: 100%; }
+  tr { cursor: pointer; }
+  tr.target td.txt { color: var(--accent); font-weight: 600; }
+  tr.target td.n::before { content: "▶ "; color: var(--accent); }
+  tr.sel { background: var(--sel-soft); }
+  tr.live td.txt { text-decoration: underline var(--accent) 2px; text-underline-offset: 4px; }
+  .help { color: var(--dim); font-size: 12.5px; }
+  kbd { font-family: var(--mono); font-size: 11.5px; background: var(--panel); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; color: var(--text); }
+  #status { color: var(--dim); margin-left: auto; }
+  #status.warn { color: #e0b452; }
+  .empty { color: var(--dim); padding: 30px 18px; }
+  #lrcBox { display: none; position: fixed; inset: 10% 15%; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; flex-direction: column; gap: 8px; z-index: 5; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+  #lrcBox.open { display: flex; }
+  #lrcBox textarea { min-height: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Lyric <span>tapper</span></h1>
+  <label class="ctl"><button id="openAudio" class="primary">Open song…</button><input type="file" id="audioFile" accept="audio/*,video/*"></label>
+  <button id="play">Play</button>
+  <span id="time">0:00.00</span>
+  <label class="ctl">Speed <select id="speed"><option>0.5</option><option>0.75</option><option selected>1</option></select></label>
+  <label class="ctl">Tap delay <input type="number" id="latency" value="80" step="10" min="0" max="400"> ms</label>
+  <label class="ctl">Shift all <button id="shiftL">−0.05</button><button id="shiftR">+0.05</button></label>
+  <button id="importBtn">Import .lrc…</button><input type="file" id="lrcFile" accept=".lrc,.txt">
+  <button id="copy">Copy LRC</button>
+  <button id="export" class="primary">Save .lrc</button>
+  <span id="status">Open a song, paste the lyrics, then press Play.</span>
+</header>
+<div id="wave">
+  <canvas id="overview"></canvas>
+  <canvas id="zoom"></canvas>
+</div>
+<main>
+  <div class="left">
+    <textarea id="lyrics" spellcheck="false" placeholder="Paste the lyrics here, one sung line per row.&#10;Blank rows and [Chorus]-style labels are skipped."></textarea>
+    <button id="useLyrics">Use these lyrics</button>
+    <div class="help">
+      <kbd>Space</kbd> play; while playing, <b>hold</b> Space for as long as the ▶ line is sung, then let go<br>
+      <kbd>Enter</kbd> pause / play · <kbd>←</kbd><kbd>→</kbd> back / ahead 2 s<br>
+      <kbd>↑</kbd><kbd>↓</kbd> select a line · <kbd>T</kbd> tap again from the selected line · <kbd>L</kbd> play the selected line<br>
+      <kbd>[</kbd><kbd>]</kbd> move its start · <kbd>;</kbd><kbd>'</kbd> move its end (0.05 s; with <kbd>Shift</kbd> 0.01 s) · <kbd>Del</kbd> clear it<br>
+      In the zoomed view, drag a line's edges.
+    </div>
+  </div>
+  <div class="right"><table id="table"></table><div id="empty" class="empty">No lyrics yet.</div></div>
+</main>
+<div id="lrcBox"><div class="help">If no file was downloaded (some embedded viewers block downloads), copy this and save it as <b>song.lrc</b>.</div><textarea id="lrcText" readonly spellcheck="false"></textarea><div style="display:flex;gap:8px;justify-content:flex-end"><button id="lrcCopy">Copy</button><button id="lrcClose">Close</button></div></div>
+<script>
+const $ = id => document.getElementById(id);
+const audio = new Audio();
+audio.preservesPitch = true;
+let lines = [];            // {text, start, end}  (seconds or null)
+let target = 0, sel = 0;
+let peaks = null, peakRate = 200, duration = 0, songName = "song";
+let holding = false, loopEnd = null, drag = null;
+
+// ---------- storage
+function save() {
+  try { localStorage.setItem("lyric-tapper", JSON.stringify({ lines, text: $("lyrics").value, latency: $("latency").value })); } catch (e) {}
+}
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem("lyric-tapper") || "null");
+    if (s) { lines = s.lines || []; $("lyrics").value = s.text || ""; $("latency").value = s.latency ?? 80; }
+  } catch (e) {}
+}
+
+// ---------- formatting
+const fmt = t => t == null ? "—" : `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, "0")}`;
+const lrcT = t => { const cs = Math.max(0, Math.round(t * 100)); return `[${String(Math.floor(cs / 6000)).padStart(2, "0")}:${String(Math.floor(cs / 100) % 60).padStart(2, "0")}.${String(cs % 100).padStart(2, "0")}]`; };
+function status(msg, warn) { $("status").textContent = msg; $("status").className = warn ? "warn" : ""; }
+
+// ---------- lyrics
+function parseLyrics(text) {
+  return text.split(/\r?\n/).map(s => s.trim()).filter(s => s && !/^\[[^\]]*\]$/.test(s) && !/^\(.*\)$/.test(s))
+    .map(t => ({ text: t, start: null, end: null }));
+}
+$("useLyrics").onclick = () => {
+  const fresh = parseLyrics($("lyrics").value);
+  // keep times of lines whose text didn't change, in order
+  fresh.forEach((l, i) => { if (lines[i] && lines[i].text === l.text) { l.start = lines[i].start; l.end = lines[i].end; } });
+  lines = fresh; target = firstUntimed(); sel = target; render(); save();
+  status(`${lines.length} lines.`);
+};
+const firstUntimed = () => { const i = lines.findIndex(l => l.start == null); return i < 0 ? lines.length : i; };
+
+function render() {
+  const tb = $("table");
+  tb.innerHTML = "";
+  $("empty").style.display = lines.length ? "none" : "block";
+  const now = audio.currentTime;
+  lines.forEach((l, i) => {
+    const tr = document.createElement("tr");
+    if (i === target) tr.classList.add("target");
+    if (i === sel) tr.classList.add("sel");
+    if (l.start != null && l.end != null && now >= l.start && now < l.end) tr.classList.add("live");
+    tr.innerHTML = `<td class="n">${i + 1}</td><td class="t ${l.start != null ? "set" : ""}">${fmt(l.start)}</td><td class="t ${l.end != null ? "set" : ""}">${fmt(l.end)}</td><td class="txt"></td>`;
+    tr.lastChild.textContent = l.text;
+    tr.onclick = () => { sel = i; if (l.start != null) seek(l.start - 1); render(); };
+    tb.appendChild(tr);
+  });
+  const row = tb.children[sel];
+  if (row && document.activeElement !== $("lyrics")) row.scrollIntoView({ block: "nearest" });
+}
+
+// ---------- audio
+$("openAudio").onclick = () => $("audioFile").click();
+$("audioFile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  songName = f.name.replace(/\.[^.]+$/, "");
+  audio.src = URL.createObjectURL(f);
+  status("Reading the waveform…");
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const buf = await ctx.decodeAudioData(await f.arrayBuffer());
+    duration = buf.duration;
+    const step = Math.floor(buf.sampleRate / peakRate), n = Math.ceil(buf.length / step);
+    peaks = new Float32Array(n);
+    const chans = [...Array(buf.numberOfChannels).keys()].map(c => buf.getChannelData(c));
+    for (let i = 0; i < n; i++) {
+      let m = 0; const a = i * step, b = Math.min(buf.length, a + step);
+      for (const ch of chans) for (let j = a; j < b; j += 4) { const v = Math.abs(ch[j]); if (v > m) m = v; }
+      peaks[i] = m;
+    }
+    const mx = peaks.reduce((a, b) => Math.max(a, b), 0.001);
+    for (let i = 0; i < n; i++) peaks[i] /= mx;
+    status(`${f.name} · ${fmt(duration)}`);
+    ctx.close();
+  } catch (err) { status("Couldn't draw the waveform; playback still works.", true); }
+};
+audio.onloadedmetadata = () => { if (!duration) duration = audio.duration; };
+function seek(t) { audio.currentTime = Math.max(0, Math.min(t, (duration || audio.duration || 0) - 0.01)); }
+function togglePlay() { if (!audio.src) return status("Open a song first.", true); audio.paused ? audio.play() : audio.pause(); }
+$("play").onclick = togglePlay;
+audio.onplay = () => $("play").textContent = "Pause";
+audio.onpause = () => $("play").textContent = "Play";
+$("speed").onchange = () => audio.playbackRate = +$("speed").value;
+
+// ---------- tapping
+const lat = () => (+$("latency").value || 0) / 1000;
+function tapDown() {
+  if (target >= lines.length) return status("Every line has a time. Select one and press T to tap again from there.");
+  holding = true;
+  lines[target].start = Math.max(0, audio.currentTime - lat());
+  lines[target].end = null;
+  sel = target; render();
+}
+function tapUp() {
+  if (!holding) return;
+  holding = false;
+  const l = lines[target];
+  l.end = Math.max(l.start + 0.05, audio.currentTime - lat());
+  // keep following lines consistent if we tapped over them
+  target = target + 1;
+  while (target < lines.length && lines[target].start != null && lines[target].start < l.end) { lines[target].start = null; lines[target].end = null; }
+  sel = Math.min(target, lines.length - 1); render(); save();
+}
+function nudge(which, d) {
+  const l = lines[sel]; if (!l || l[which] == null) return;
+  l[which] = Math.max(0, +(l[which] + d).toFixed(3));
+  if (l.end != null && l.start != null && l.end < l.start + 0.05) l.end = l.start + 0.05;
+  render(); save();
+  seek(which === "start" ? l.start - 0.5 : l.end - 1);
+}
+document.addEventListener("keydown", e => {
+  const tag = document.activeElement.tagName;
+  if (tag === "TEXTAREA" || (tag === "INPUT" && document.activeElement.type === "number")) return;
+  const k = e.key, f = e.shiftKey ? 0.01 : 0.05;
+  if (k === " ") {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (audio.paused) togglePlay(); else tapDown();
+  } else if (k === "Enter") { e.preventDefault(); togglePlay(); }
+  else if (k === "ArrowLeft") { e.preventDefault(); seek(audio.currentTime - 2); }
+  else if (k === "ArrowRight") { e.preventDefault(); seek(audio.currentTime + 2); }
+  else if (k === "ArrowUp") { e.preventDefault(); sel = Math.max(0, sel - 1); render(); }
+  else if (k === "ArrowDown") { e.preventDefault(); sel = Math.min(lines.length - 1, sel + 1); render(); }
+  else if (k === "t" || k === "T") {
+    target = sel;
+    const prev = lines.slice(0, sel).reverse().find(l => l.start != null);
+    seek(prev ? (prev.end ?? prev.start) - 1.5 : (lines[sel].start ?? 0) - 3);
+    render(); status(`Tapping again from line ${sel + 1}.`);
+  }
+  else if (k === "l" || k === "L") { const l = lines[sel]; if (l && l.start != null) { seek(l.start - 0.3); loopEnd = (l.end ?? l.start + 3) + 0.3; audio.play(); } }
+  else if (k === "[" || k === "{") nudge("start", -f);
+  else if (k === "]" || k === "}") nudge("start", +f);
+  else if (k === ";" || k === ":") nudge("end", -f);
+  else if (k === "'" || k === '"') nudge("end", +f);
+  else if (k === "Delete" || k === "Backspace") { if (lines[sel]) { lines[sel].start = lines[sel].end = null; render(); save(); } }
+});
+document.addEventListener("keyup", e => { if (e.key === " " && holding) { e.preventDefault(); tapUp(); } });
+window.addEventListener("blur", () => { if (holding) tapUp(); });
+
+$("shiftL").onclick = () => shift(-0.05);
+$("shiftR").onclick = () => shift(0.05);
+function shift(d) { lines.forEach(l => { if (l.start != null) l.start = Math.max(0, l.start + d); if (l.end != null) l.end = Math.max(0, l.end + d); }); render(); save(); }
+
+// ---------- LRC in/out
+function toLRC() {
+  const timed = lines.filter(l => l.start != null);
+  const out = [`[ti:${songName}]`, `[re:lyric tapper]`];
+  timed.forEach((l, i) => {
+    out.push(lrcT(l.start) + l.text);
+    const next = timed[i + 1];
+    const end = l.end ?? (next ? next.start : null);
+    if (end != null && (!next || next.start - end > 0.03)) out.push(lrcT(end));
+  });
+  const untimed = lines.length - timed.length;
+  return { text: out.join("\n") + "\n", untimed };
+}
+$("export").onclick = () => {
+  const { text, untimed } = toLRC();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+  a.download = songName + ".lrc";
+  try { a.click(); } catch (e) {}
+  $("lrcText").value = text; $("lrcBox").classList.add("open"); $("lrcText").select();
+  status(untimed ? `Saved. ${untimed} line(s) have no time, so they're left out and the line numbers after them shift.` : "Saved.", !!untimed);
+};
+$("copy").onclick = async () => {
+  const { text, untimed } = toLRC();
+  try { await navigator.clipboard.writeText(text); status(untimed ? `Copied; ${untimed} untimed line(s) left out.` : "Copied.", !!untimed); }
+  catch (e) { status("The browser blocked copying; use Save .lrc.", true); }
+};
+$("importBtn").onclick = () => $("lrcFile").click();
+$("lrcFile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const ev = [];
+  for (const raw of (await f.text()).split(/\r?\n/)) {
+    const st = [...raw.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    if (!st.length) continue;
+    const text = raw.replace(/\[(\d+):(\d+(?:\.\d+)?)\]/g, "").trim();
+    for (const m of st) ev.push({ t: +m[1] * 60 + +m[2], text });
+  }
+  ev.sort((a, b) => a.t - b.t);
+  lines = [];
+  ev.forEach((x, i) => { if (x.text) lines.push({ text: x.text, start: x.t, end: ev[i + 1] ? ev[i + 1].t : null }); });
+  $("lyrics").value = lines.map(l => l.text).join("\n");
+  target = firstUntimed(); sel = 0; render(); save();
+  status(`Imported ${lines.length} lines.`);
+};
+
+$("lrcClose").onclick = () => $("lrcBox").classList.remove("open");
+$("lrcCopy").onclick = async () => { try { await navigator.clipboard.writeText($("lrcText").value); status("Copied."); } catch (e) { $("lrcText").select(); status("Press Ctrl+C to copy.", true); } };
+
+// ---------- drawing
+const ov = $("overview"), zm = $("zoom"), ZOOM = 8;
+function sizeCanvas(c) { const r = devicePixelRatio || 1; const w = c.clientWidth * r, h = c.clientHeight * r; if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } return [c.getContext("2d"), w, h, r]; }
+function drawWave(ctx, w, h, t0, t1) {
+  if (!peaks) return;
+  ctx.fillStyle = "#4a5058";
+  const mid = h / 2;
+  for (let x = 0; x < w; x++) {
+    const a = Math.floor((t0 + (t1 - t0) * x / w) * peakRate), b = Math.max(a + 1, Math.floor((t0 + (t1 - t0) * (x + 1) / w) * peakRate));
+    let m = 0; for (let i = Math.max(0, a); i < Math.min(peaks.length, b); i++) if (peaks[i] > m) m = peaks[i];
+    ctx.fillRect(x, mid - m * mid * 0.92, 1, Math.max(1, m * mid * 1.84));
+  }
+}
+function drawBands(ctx, w, h, t0, t1, r, labels) {
+  const X = t => (t - t0) / (t1 - t0) * w;
+  lines.forEach((l, i) => {
+    if (l.start == null) return;
+    const end = l.end ?? (holding && i === target ? audio.currentTime - lat() : l.start + 0.1);
+    if (end < t0 || l.start > t1) return;
+    ctx.fillStyle = i === sel ? "rgba(91,141,239,.30)" : "rgba(217,119,87,.22)";
+    ctx.fillRect(X(l.start), 0, X(end) - X(l.start), h);
+    if (labels) {
+      ctx.fillStyle = i === sel ? "#5b8def" : "#d97757";
+      ctx.fillRect(X(l.start) - r, 0, 2 * r, h); ctx.fillRect(X(end) - r, 0, 2 * r, h);
+      ctx.fillStyle = "#e8e6e3"; ctx.font = `${11 * r}px system-ui`;
+      ctx.save(); ctx.beginPath(); ctx.rect(X(l.start), 0, X(end) - X(l.start), h); ctx.clip();
+      ctx.fillText(`${i + 1}  ${l.text}`, X(l.start) + 5 * r, 14 * r); ctx.restore();
+    }
+  });
+}
+function zoomWindow() { const t = audio.currentTime; const t0 = drag ? drag.t0 : t - ZOOM / 2; return [t0, t0 + ZOOM]; }
+function frame() {
+  const now = audio.currentTime;
+  if (loopEnd != null && now >= loopEnd) { audio.pause(); loopEnd = null; }
+  $("time").textContent = fmt(now);
+  let [c, w, h, r] = sizeCanvas(ov);
+  c.clearRect(0, 0, w, h);
+  const D = duration || audio.duration || 0;
+  if (D) {
+    drawWave(c, w, h, 0, D); drawBands(c, w, h, 0, D, r, false);
+    c.fillStyle = "#e8e6e3"; c.fillRect(now / D * w - r, 0, 2 * r, h);
+  }
+  [c, w, h, r] = sizeCanvas(zm);
+  c.clearRect(0, 0, w, h);
+  const [t0, t1] = zoomWindow();
+  drawWave(c, w, h, t0, t1); drawBands(c, w, h, t0, t1, r, true);
+  c.fillStyle = "#6b7179"; c.font = `${10 * r}px ui-monospace, monospace`;
+  for (let s = Math.max(0, Math.ceil(t0)); s <= t1; s++) { const x = (s - t0) / ZOOM * w; c.fillRect(x, h - 6 * r, r, 6 * r); c.fillText(fmt(s).replace(/\.00$/, ""), x + 3 * r, h - 3 * r); }
+  c.fillStyle = holding ? "#d97757" : "#e8e6e3"; c.fillRect((now - t0) / ZOOM * w - r, 0, 2 * r, h);
+  // live highlight in the table
+  const live = lines.findIndex(l => l.start != null && l.end != null && now >= l.start && now < l.end);
+  if (live !== frame.live) { frame.live = live; render(); }
+  requestAnimationFrame(frame);
+}
+ov.onclick = e => { const D = duration || audio.duration; if (D) seek(e.offsetX / ov.clientWidth * D); };
+zm.onmousedown = e => {
+  const [t0] = zoomWindow(), t = t0 + e.offsetX / zm.clientWidth * ZOOM, tol = 6 / zm.clientWidth * ZOOM;
+  let best = null;
+  lines.forEach((l, i) => ["start", "end"].forEach(k => { if (l[k] != null && Math.abs(l[k] - t) < tol && (!best || Math.abs(l[k] - t) < best.d)) best = { i, k, d: Math.abs(l[k] - t) }; }));
+  if (best) { drag = { ...best, t0 }; sel = best.i; render(); }
+  else seek(t);
+};
+window.onmousemove = e => {
+  if (!drag) return;
+  const rect = zm.getBoundingClientRect(), t = drag.t0 + (e.clientX - rect.left) / rect.width * ZOOM;
+  const l = lines[drag.i];
+  l[drag.k] = Math.max(0, drag.k === "end" ? Math.max(t, l.start + 0.05) : Math.min(t, (l.end ?? t + 1) - 0.05));
+};
+window.onmouseup = () => { if (drag) { drag = null; render(); save(); } };
+
+load(); target = firstUntimed(); render(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>

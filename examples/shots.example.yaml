@@ -1,0 +1,53 @@
+song: song.wav
+vocals: vocals.wav
+lyrics: lyrics.lrc
+bpm: 120
+first_beat: 0.0
+output: {width: 1280, height: 720, fps: 24, fit: crop, loudness: -14, dir: out}
+comfy: {url: "http://127.0.0.1:8188"}
+vars:
+  identity: a 28-year-old woman with a glossy black blunt bob
+  style: photographic, film grain
+workflows:
+  sing: {file: workflows/ltx23_a2v_api.json, fps: 24, frames: 8n+1, audio: vocals, lead_in: 2, max_seconds: 8, width: 960, height: 544}
+  broll: {file: workflows/wan22_i2v_api.json, fps: 16, frames: 4n+1, audio: none, lead_in: 2, max_seconds: 5}
+defaults:
+  workflow: sing
+  image: stills/{id}.png
+  prompt: "{identity}. {scene} {sung} {style}"
+  negative: blurry
+shots:
+  - id: intro
+    workflow: broll
+    image: stills/still1.png
+    scene: A rooftop at dusk, slow push in.
+  - id: v1
+    at: line 1 -0.2
+    image: "@prev.last"
+    scene: She turns to camera on the rooftop.
+  - id: v2
+    at: line 3 -0.2
+    like: v1
+    image: stills/still2.png
+    scene: "Close-up. {@v1.scene}"
+  - id: gap
+    at: bar 6
+    workflow: broll
+    image: "@v1.at:1.0"
+    scene: City lights below.
+  - id: chorus1
+    at: line 4 -0.2
+    image: stills/still3.png
+    scene: Neon tunnel, she spins.
+  - id: chorus2
+    at: line 5 -0.2
+    like: chorus1
+    image: "@chorus1.last"
+    seed: 7
+  - id: inst
+    at: line 5 end +0.3
+    reuse: "@v2"
+  - id: outro
+    at: line 6 -0.2
+    image: "@intro.image"
+    scene: "Back on the rooftop. Earlier she sang: {@v1.lyrics}"

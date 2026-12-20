@@ -1,0 +1,273 @@
+# clipgen
+
+clipgen builds a music video shot by shot with your local ComfyUI. You time the lyrics,
+cut the song into shots, write a prompt per shot (or point at other shots), and clipgen
+renders every shot through ComfyUI's API and joins them on the song, frame-exactly.
+
+```
+tapper.html  ->  lyrics.lrc  ->  shots.yaml  ->  clipgen.py render  ->  out/<song>_<time>_<rand>.mp4
+```
+
+Needs Python 3.9+, `pip install pyyaml` (and `ruamel.yaml` to edit shots from the board), and ffmpeg/ffprobe on the PATH. `pip install demucs`
+is optional, for splitting off the vocals.
+
+## 1. Time the lyrics
+
+Open `tapper.html` in a browser, open the song and paste the lyrics (blank rows and `[Chorus]`
+labels are skipped). Press Space to play, then **hold Space for as long as each line is sung**.
+Fine-tune with `[` `]` and `;` `'`, or drag the edges in the zoomed view. Then use **Save .lrc**.
+The file is plain LRC: `[01:02.50]text`, plus an empty `[01:05.10]` where a line ends.
+
+Line numbers in the tapper are the numbers you use in `at: line 7`.
+
+## 2. Split off the vocals
+
+```
+python clipgen.py stems song.wav          # -> stems/htdemucs/song/vocals.wav
+```
+
+Lip-synced shots get the lead-vocal stem cut to the exact length of the shot. Without the
+backing track, the mouth follows the voice and not the drums.
+
+## 3. Prepare the workflows (once per model)
+
+clipgen drives any ComfyUI workflow. It finds the nodes to change by their **titles**.
+
+1. In ComfyUI, open the workflow you want to use, for example the LTX audio-to-video template
+   or Wan 2.2 image-to-video from Template Library > Video. Get it working once by hand.
+2. Rename (double-click the title) the nodes below. Several markers can share one title, as in
+   `IN_FRAMES IN_WIDTH IN_HEIGHT` on an empty-latent node.
+3. Use Workflow > **Export (API)** and save it as, for example, `workflows/ltx23_a2v_api.json`.
+4. Run `python clipgen.py check workflows/ltx23_a2v_api.json` to see exactly what will be set.
+
+| title         | gets                                     | needed?                                   |
+|---------------|------------------------------------------|-------------------------------------------|
+| `IN_PROMPT`   | the positive prompt text                 | yes                                       |
+| `IN_NEGATIVE` | the negative prompt                      | if you use one                            |
+| `IN_IMAGE`    | the start frame (a Load Image node)      | found by itself if there is one LoadImage |
+| `IN_AUDIO`    | the vocal slice (a Load Audio node)      | found by itself if there is one LoadAudio |
+| `IN_FRAMES`   | frame count (`length` and similar)       | yes, or `IN_SECONDS`                      |
+| `IN_SECONDS`  | clip length in seconds                   | for nodes that want seconds               |
+| `IN_FPS`      | frame rate (for example Create Video)    | recommended                               |
+| `IN_SEED`     | seed                                     | found by itself on `seed`/`noise_seed`    |
+| `IN_WIDTH`, `IN_HEIGHT` | generation size, if set in the workflow config | optional              |
+| `OUT_VIDEO`   | the Save Video node whose file to use    | if more than one node saves video         |
+| `IN_<ANYTHING>` | whatever you put under `set:`          | for example a second reference image      |
+
+If clipgen can't tell which input of a node to set, add it to the title as `IN_FRAMES=length`.
+For a node inside a subgraph, rename it inside the subgraph, or unpack the subgraph first.
+
+## 4. Write the shot list
+
+```
+python clipgen.py init song.wav lyrics.lrc --vocals stems/htdemucs/song/vocals.wav
+```
+
+This writes a first `shots.yaml`: one shot per sung line (short lines are merged up to 3 s),
+plus b-roll shots in the instrumental gaps. Fill in the scenes and put a first frame for each
+shot in `stills/<id>.png`.
+
+**Each shot runs until the next one starts**, and the last one runs to the end of the song,
+so the song is always covered with no gaps. You only place the cuts.
+
+```yaml
+song: song.wav
+vocals: stems/htdemucs/song/vocals.wav
+lyrics: lyrics.lrc
+bpm: 112            # optional: enables at: bar 9 / bar 9.3
+first_beat: 0.42    # time of beat 1 of bar 1
+
+output: {width: 1920, height: 1080, fps: 24, fit: crop, loudness: -14, dir: out}
+comfy: {url: "http://127.0.0.1:8188"}
+
+vars:                       # use anywhere as {identity}, {style}
+  identity: >-
+    a 28-year-old Caucasian American woman with ...   # paste from claudia.gallery/claudia/
+  style: photographic, cinematic lighting, fine film grain
+
+workflows:
+  sing:
+    file: workflows/ltx23_a2v_api.json
+    fps: 24             # the frame rate the model makes
+    frames: 8n+1        # LTX wants 8n+1 frames, Wan 4n+1
+    audio: vocals       # vocals | mix | none
+    lead_in: 2          # extra frames made first and cut away (the first frames are often off)
+    max_seconds: 8      # longer shots are split into parts that continue each other
+    width: 960          # optional, sets IN_WIDTH / IN_HEIGHT
+    height: 544
+  broll:
+    file: workflows/wan22_i2v_api.json
+    fps: 24
+    frames: 4n+1
+    audio: none
+    lead_in: 2
+    max_seconds: 5
+
+defaults:                   # every shot gets these unless it says otherwise
+  workflow: sing
+  image: stills/{id}.png
+  prompt: "{identity}. {scene} {sung} {style}"
+  negative: blurry, distorted face, extra fingers, text, watermark
+
+shots:
+  - id: intro
+    workflow: broll
+    scene: A rooftop at dusk, slow push in.
+  - id: v1
+    at: line 1 -0.2         # 0.2 s before line 1 is sung
+    image: "@prev.last"     # continue from the intro's last frame
+    scene: She turns to the camera.
+  - id: v2
+    at: line 3 -0.2
+    like: v1                # everything from v1 ...
+    image: stills/v2.png    # ... except these
+    scene: "Close-up. {@v1.scene}"
+  - id: chorus1
+    at: bar 17
+    scene: Neon tunnel, she dances.
+  - id: chorus2
+    at: line 9 -0.2
+    like: chorus1
+    image: "@chorus1.last"
+    seed: 7                 # a different take: change the seed
+  - id: break
+    at: line 10 end +0.3
+    reuse: "@v2"            # the same clip again, no new render
+```
+
+### Where a shot starts (`at:`)
+
+`12.5` · `1:02.5` · `line 7` · `line 7 end` · `bar 9` · `bar 9.3` (bar 9, beat 3).
+Each of these can be followed by `+0.25` or `-0.2`. The first shot always starts at 0:00.
+
+### References
+
+| write                         | means                                                       |
+|-------------------------------|-------------------------------------------------------------|
+| `image: "@v1.last"`           | start from the last frame of shot v1 as it appears in the cut |
+| `image: "@v1.first"`          | its first frame                                             |
+| `image: "@v1.at:1.5"`         | its frame 1.5 s into the shot                               |
+| `image: "@v1.image"`          | the same start image v1 used                                |
+| `@prev` / `@next`             | the shot before / after this one                            |
+| `like: v1`                    | take every field of v1 that this shot doesn't set           |
+| `reuse: "@v1"`                | show v1's clip again (cut short, or held on its last frame) |
+| `{@v1.scene}` in any text     | v1's `scene` (any field: `prompt`, `lyrics`, your own fields) |
+
+Quote values that start with `@` in YAML. Shots may refer forwards as well as back; clipgen
+renders them in an order that works, and tells you if two shots depend on each other.
+
+### Text fields
+
+You can add any field (`scene`, `action`, `outfit`, ...) and use it as `{name}`. Built in:
+
+- `{lyrics}`: the lines sung in this shot, joined with ` / `
+- `{sung}`: the same with timing in the clip, as in `At 0.4 s she sings "..."; at 3.4 s she sings "..."`
+- `{id}`, `{part}`, `{start}`, `{end}`, `{duration}`
+
+Use `{{` and `}}` for literal braces.
+
+## 5. Render
+
+```
+python clipgen.py plan shots.yaml -v        # timing, lyrics, prompts, references, problems
+python clipgen.py render shots.yaml --dry-run   # what goes into which node, nothing sent
+python clipgen.py render shots.yaml          # render what's missing, then join
+python clipgen.py render shots.yaml --only chorus1 chorus2
+python clipgen.py join shots.yaml --preview  # animatic: stills (or grey) for shots not rendered yet
+```
+
+- Each clip is stored under `.clipgen/clips/` by a hash of everything that went into it: the
+  prompt, image, audio slice, seed, frame count and workflow. Running again renders only what
+  changed, plus the shots that continue from a changed shot. Old takes stay, so switching a
+  seed back brings the old take back without a new render.
+- If a shot fails, the rest go on, and you get a preview with stills in the gaps.
+- The join cuts each clip to its exact frame range (round(start × fps) to round(end × fps)),
+  so the cuts never drift from the song. It then puts the song under it, normalized to
+  `loudness` LUFS (`null` keeps your master as it is), and writes an `.srt` of the lyrics next
+  to it. A `--preview` cut also shows the shot ids in the `.srt`.
+
+## Storyboard and image ancestry
+
+```
+python clipgen.py board shots.yaml --comfy ~/ComfyUI      # then open http://127.0.0.1:8765/
+```
+
+(or put `dir: ~/ComfyUI` under `comfy:` in the shots file.)
+
+- **Strip at the top:** your shots in song order, each showing its start frame (or its clip once
+  rendered), the sung line, and badges for candidates (blue), a rendered clip (▶) and problems (!).
+- **Gallery:** everything in ComfyUI's `output/` and `input/`, your `stills/`, and clipgen's
+  clips and frames, newest first. Search covers prompts, file names and your notes. *Family of
+  selected* shows only the ancestors and descendants of the selected image.
+- **Ancestry:** for each image, the board reads the workflow ComfyUI stored in the PNG. Every
+  Load Image in it is matched by file *content* to the image it loaded, so an output you dragged
+  into a Load Image (which ComfyUI copies into `input/`) still links back to the original. The
+  inspector draws the chain, for example face sheet + 2512 frame → 2511 edit → fix → still →
+  clip, along with the prompt, seed, models, LoRAs and steps of each step. A load whose file is
+  gone appears as a dashed box.
+- **Choosing frames:** drag images onto a shot to collect candidates. Click the shot to compare
+  them, then press *Use*. The image is copied to that shot's `image:` path (for example
+  `stills/v2.png`), and the old still is moved to `stills/.old/` with a time and a random suffix.
+  Because the copy has the same content, it keeps its ancestry. Shots whose start frame is a
+  reference (`@prev.last`) or a `reuse:` can't take a still until you change `image:` in the
+  shot list.
+- **Rendering from the board:** click a shot and press *Render clip*. This shows up when
+  everything the shot needs is known: a prompt, a start frame that exists, and any vocals it
+  needs. If the shot starts from another shot's frame (`@prev.last`, `@v1.at:1.5`) that isn't
+  rendered yet, the board renders that one first and tells you so. Otherwise it says what's
+  missing. Jobs run one at a time through the same ComfyUI as `clipgen.py render`. The header
+  shows the running job with *Cancel* (which also interrupts ComfyUI), and the shot shows a
+  live log. *Join* builds the cut from what's rendered (shots that aren't are shown as stills)
+  and links the result. For a different take, change the shot's `seed:` in the shot list; the
+  board notices and the shot becomes renderable again, and the old take stays cached.
+- **Live preview:** while a shot renders, its card and its job panel show the sampler's
+  preview image and a step bar, the same preview the KSampler shows in ComfyUI. clipgen
+  follows ComfyUI's websocket for this and asks for previews per job (`preview_method`).
+  The method comes from `comfy: preview:` in the shot list: `auto` (the default),
+  `latent2rgb` (fast and rough), `taesd` (better, if the decoder for that model is
+  installed) or `none`. If no preview appears, start ComfyUI with `--preview-method auto`.
+  ComfyUI on its own previews only the first frame of a video, which in an image-to-video
+  workflow is your start image, so it barely changes. With ComfyUI-VideoHelperSuite installed,
+  clipgen asks it for animated previews: it then sends every frame, and the board plays them
+  as a loop.
+  `clipgen.py render` doesn't request previews, but shows the sampler step next to the time.
+- **Editing shots:** the shot panel has a form for its start (`at:`), workflow, start frame,
+  scene, prompt, negative, seed, `like:` and `reuse:`. Empty fields inherit (the inherited
+  value is shown greyed out). *Save* writes the shot list with your comments and layout intact,
+  but only if the result still plans: a broken reference or a line that doesn't exist is
+  refused with the reason. Each save leaves a backup in `.clipgen/yaml_backups/`. If the file
+  changed on disk meanwhile (you edited it in an editor), the save is refused, so nothing is
+  overwritten. *Add shot after* splits a shot in half, and *Delete shot* removes one. Editing needs
+  `pip install ruamel.yaml`.
+- **Takes:** every clip ever rendered stays in `.clipgen/clips/` with a `.json` record of how it was
+  made: prompt, seed, start frame, and the shot's own entry in the shot list. The shot panel
+  lists them; *Restore* puts that take's entry back into the shot list, so its clip is in use
+  again without rendering. Clips rendered before this version have no record and can't be
+  restored this way.
+- **Restarts:** jobs and their logs survive a restart of the board. Jobs that ComfyUI was still
+  running are listed in `.clipgen/pending.json`. The board (every 15 s) and `clipgen.py render`
+  collect them when they finish, instead of rendering them again.
+- Stars, notes and candidates are kept in `.clipgen/board.json`. The board rescans every few
+  seconds, so new ComfyUI outputs appear on their own. It listens on 127.0.0.1 only.
+- Ancestry needs PNGs saved with metadata (ComfyUI's default). JPEG/WebP files are shown but
+  have no ancestry.
+
+## A starting point for 16 GB
+
+- **Singing shots:** an LTX-2.3 audio-to-video workflow (image + audio), using the distilled
+  model in fp8 or GGUF and a quantized Gemma text encoder. Use 960×544 or 768×448, and keep
+  shots at 8 s or under. Some people report better singing lip sync from 2.3 than from 2.5.
+  Settings: `fps: 24`, `frames: 8n+1`, `audio: vocals`.
+- **B-roll:** Wan 2.2 TI2V-5B (24 fps, `frames: 4n+1`) fits easily. The 14B image-to-video
+  fp8 models (16 fps) work with ComfyUI's offloading if you have plenty of system RAM.
+- **Wan 2.2 S2V-14B** is an alternative for singing shots (16 fps, Apache 2.0). Its template
+  extends in chunks of 77 frames, so keep `max_seconds` under 4.8 for a single chunk.
+  This hasn't been tested with clipgen.
+- Keep her identity text the same in every prompt and give her a clear first frame. Show her
+  mouth unobstructed in sung shots.
+
+## Credits for a Claudia video
+
+From claudia.gallery/use: release under your own name, credit "Claudia is an open character
+by anabology (claudia.gallery)", label what was AI-made, and name the tools you used
+(for example the models above, ComfyUI and clipgen).
