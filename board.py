@@ -1102,7 +1102,8 @@ class JobLog:
 
 CTYPE = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg", ".m4a": "audio/mp4",
          ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
-         ".mp4": "video/mp4", ".html": "text/html; charset=utf-8"}
+         ".mp4": "video/mp4", ".html": "text/html; charset=utf-8",
+         ".js": "text/javascript; charset=utf-8"}
 
 
 def make_handler(board):
@@ -1159,6 +1160,8 @@ def make_handler(board):
             parts = [unquote(x) for x in u.path.split("/") if x]
             if not parts:
                 return self.send_file(HERE / "board.html", cache=False)
+            if parts == ["timeline.js"]:
+                return self.send_file(HERE / "timeline.js", cache=False)
             if parts == ["api", "state"]:
                 q = parse_qs(u.query)
                 if q.get("v", [""])[0] == str(board.version):

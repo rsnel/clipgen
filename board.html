@@ -12,7 +12,7 @@
 * { box-sizing:border-box; min-width:0; }
 html,body { height:100%; }
 body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
-  display:grid; grid-template-rows:auto auto minmax(0,1fr); overflow:hidden; }
+  display:grid; grid-template-rows:auto auto auto minmax(0,1fr); overflow:hidden; }
 button,select,input,textarea { font:inherit; color:var(--ink); background:var(--panel2); border:1px solid var(--line); border-radius:6px; }
 button { padding:5px 11px; cursor:pointer; } button:hover:not(:disabled) { border-color:#4a5058; }
 button:disabled { opacity:.45; cursor:default; }
@@ -49,6 +49,25 @@ header h1 b { color:var(--clay); font-weight:650; }
 .seedrow { display:flex; gap:6px; } .seedrow input { flex:1; }
 #editWarn { color:var(--warn); }
 button.danger { border-color:#7a4a3a; }
+
+/* timeline */
+#tl { border-bottom:1px solid var(--line); background:#141619; }
+#tl.closed #tlbody { display:none; }
+#tlbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; padding:7px 16px; font-size:13px; color:var(--dim); }
+#tlbar .grp { display:flex; align-items:center; gap:5px; }
+#tlbar button { padding:3px 9px; font-size:12.5px; }
+#tlbar input[type=number] { width:68px; padding:3px 5px; font-size:12.5px; }
+#tlbar select { padding:3px 5px; font-size:12.5px; }
+#tlTime { font-family:var(--mono); color:var(--ink); min-width:52px; }
+#tlscroll { position:relative; overflow-x:auto; overflow-y:hidden; margin:0 16px 8px; border-radius:6px; }
+#tlspace { height:1px; }
+#tlc { position:sticky; left:0; display:block; cursor:crosshair; }
+.overlay { display:none; position:fixed; inset:12% 18%; z-index:20; background:var(--panel); border:1px solid var(--line); border-radius:10px;
+  padding:14px; flex-direction:column; gap:8px; box-shadow:0 12px 40px rgba(0,0,0,.6); }
+.overlay.open { display:flex; }
+#lyrText { flex:1; font:13px/1.5 var(--mono); }
+#tlHelp { inset:auto 18% 12% auto; width:min(440px,90vw); font-size:13px; }
+#tlHelp kbd { font:11.5px var(--mono); background:var(--panel2); border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 5px; }
 
 /* storyboard strip */
 #strip { display:flex; align-items:flex-start; gap:8px; overflow-x:auto; padding:10px 16px 12px; border-bottom:1px solid var(--line); background:#17191c; }
@@ -130,6 +149,39 @@ textarea { width:100%; min-height:56px; padding:7px 9px; resize:vertical; }
   <span id="jobs"></span>
   <span id="status"></span>
 </header>
+<section id="tl">
+  <div id="tlbar">
+    <span class="grp"><button id="tlPlay" class="primary">Play</button><span id="tlTime">0:00.0</span></span>
+    <span class="grp">Zoom <button id="zOut" title="Zoom out (−)">−</button><button id="zIn" title="Zoom in (+)">+</button><button id="zFit">Fit</button></span>
+    <label class="grp">Snap cuts to <select id="snap"><option value="beat">beats</option><option value="bar">bars</option><option value="line">lyric lines</option><option value="off">nothing</option></select></label>
+    <span class="grp">Grid <input id="gBpm" type="number" step="0.01" min="20" max="400" title="Beats per minute"> bpm, bar 1 at
+      <input id="gFirst" type="number" step="0.005" min="0" title="Time of the first beat of bar 1, in seconds"> s,
+      <input id="gBpb" type="number" min="1" max="12" value="4" title="Beats per bar" style="width:46px"> per bar
+      <button id="gDetect">Detect</button><button id="gSave" disabled>Save grid</button></span>
+    <span class="grp">Lyrics <span id="lInfo"></span><button id="lText">Edit text</button><button id="lSave" disabled>Save lyrics</button>
+      <label title="Your reaction time: taps are moved this much earlier">tap delay <input id="tlLat" type="number" value="80" step="10" min="0" max="400" style="width:56px"> ms</label></span>
+    <span class="grp"><button id="tlKeys">Keys</button><button id="tlToggle">Hide timeline</button></span>
+  </div>
+  <div id="tlbody"><div id="tlscroll"><div id="tlspace"></div><canvas id="tlc"></canvas></div></div>
+  <audio id="tlAudio" preload="auto"></audio>
+</section>
+<div class="overlay" id="lyrBox">
+  <b>Lyrics</b>
+  <div class="hint">One sung line per row. Blank rows and [Chorus]-style labels are skipped. Lines whose text you keep keep their timing.</div>
+  <textarea id="lyrText" spellcheck="false"></textarea>
+  <div class="row"><button class="primary" id="lyrApply">Apply</button><button id="lyrCancel">Cancel</button></div>
+</div>
+<div class="overlay" id="tlHelp">
+  <b>Timeline keys</b>
+  <div><kbd>Space</kbd> play; while playing, <b>hold</b> it for as long as the next line is sung</div>
+  <div><kbd>Enter</kbd> pause/play · <kbd>←</kbd><kbd>→</kbd> 2 s back/ahead · <kbd>+</kbd><kbd>−</kbd> zoom (or Ctrl+wheel)</div>
+  <div><kbd>↑</kbd><kbd>↓</kbd> select a lyric line · <kbd>T</kbd> tap again from it · <kbd>L</kbd> play it · <kbd>Del</kbd> clear its times</div>
+  <div><kbd>[</kbd><kbd>]</kbd> move its start · <kbd>;</kbd><kbd>'</kbd> move its end (Shift: finer) · or drag its edges</div>
+  <div><kbd>C</kbd> cut here: a new shot starts at the playhead (snapped)</div>
+  <div>Drag a cut (the bar at a shot's left edge) to move it; hold <kbd>Shift</kbd> to not snap</div>
+  <div><kbd>B</kbd> tap the tempo on the beat, starting on a downbeat (or press Detect)</div>
+  <div class="hint">Cuts on the grid are written as <code>at: bar 9.3</code>, on lyrics as <code>at: line 4</code>, so they stay put when you change the grid or the lyric timing.</div>
+</div>
 <div id="strip"></div>
 <main>
   <div id="left">
@@ -483,6 +535,7 @@ function drawAll() {
   $("meta").textContent = `${p.name}${p.song ? " · " + p.song + " · " + fmt(p.duration) : ""} · ${S.shots.length} shots · ${S.nodes.length} images and clips`;
   if (p.error) status("Shot list: " + p.error, true);
   drawStrip(); drawGallery();
+  if (window.TL) window.TL.sync();
   const a = document.activeElement, typing = $("insp").contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
   if (!typing && !editDirty) drawInsp();
   const f = $("edit");
@@ -562,10 +615,16 @@ function updateAnim(run) {
 $("jobs").onclick = e => { const b = e.target.closest("[data-cancel]"); if (b) post("/api/cancel", { id: b.dataset.cancel }); };
 $("joinBtn").onclick = () => { post("/api/join", {}); setTimeout(pollJobs, 300); };
 
+window.B = {
+  get S() { return S; }, status, post,
+  selShot: () => selShot,
+  selectShot(id) { if (editDirty) return status(`Unsaved changes to ${editDirty}: save or revert them first.`, true); selShot = id; sel = { shot: id }; drawAll(); }
+};
 load(true);
 setInterval(load, 4000);
 (function tick() { pollJobs().finally(() => setTimeout(tick, J.some(j => j.state === "running") ? 700 : 2000)); })();
 }
 </script>
+<script src="/timeline.js"></script>
 </body>
 </html>

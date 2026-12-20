@@ -4,11 +4,37 @@ clipgen builds a music video shot by shot with your local ComfyUI. You time the 
 cut the song into shots, write a prompt per shot (or point at other shots), and clipgen
 renders every shot through ComfyUI's API and joins them on the song, frame-exactly.
 
+## Quick start: everything in the storyboard
+
+```
+python clipgen.py stems song.wav                    # split off the vocals (demucs), once
+python clipgen.py board shots.yaml --song song.wav \
+       --vocals stems/htdemucs/song/vocals.wav --comfy ~/ComfyUI
+```
+
+and open http://127.0.0.1:8765/. The first run creates `shots.yaml` and an empty `song.lrc`. The
+board's timeline then does the rest:
+
+1. **Lyrics:** *Edit text*, paste the lyrics, *Apply*. Press Space to play and **hold Space
+   for as long as each line is sung**. Fix lines by dragging their edges or with `[` `]` `;` `'`.
+   *Save lyrics* writes `song.lrc`. If you add or remove lines later, the cuts that point at
+   lyric lines (`at: line 7`) are renumbered so they stay on the same words.
+2. **Beat grid:** *Detect* finds the tempo and the bar starts (needs `pip install librosa`), or
+   tap the tempo with `B`. Check the bar lines against the waveform, correct *bar 1 at* if
+   needed, and *Save grid*. That writes `bpm`, `first_beat` and `beats_per_bar` to the shot list.
+3. **Cuts:** press `C` to start a new shot at the playhead, and drag a cut (the bar at a shot's
+   left edge) to move it. Cuts snap to beats, bars or lyric lines, and are written as
+   `at: bar 9.3` or `at: line 4`, so they stay put when the grid or lyric timing changes.
+   Hold Shift while dragging to place a cut freely.
+4. **Shots:** click a shot to give it a scene, a start frame and a prompt, then *Render clip*.
+
+The command-line route below (tapper.html, `init`, editing YAML by hand) still works the same.
+
 ```
 tapper.html  ->  lyrics.lrc  ->  shots.yaml  ->  clipgen.py render  ->  out/<song>_<time>_<rand>.mp4
 ```
 
-Needs Python 3.9+, `pip install pyyaml` (and `ruamel.yaml` to edit shots from the board), and ffmpeg/ffprobe on the PATH. `pip install demucs`
+Needs Python 3.9+, `pip install pyyaml`, and ffmpeg/ffprobe on the PATH. The board also uses `ruamel.yaml` (editing the shot list) and `librosa` (beat detection): `pip install ruamel.yaml librosa`. `pip install demucs`
 is optional, for splitting off the vocals.
 
 ## 1. Time the lyrics
