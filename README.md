@@ -273,6 +273,10 @@ python clipgen.py board shots.yaml --comfy ~/ComfyUI      # then open http://127
 - **Restarts:** jobs and their logs survive a restart of the board. Jobs that ComfyUI was still
   running are listed in `.clipgen/pending.json`. The board (every 15 s) and `clipgen.py render`
   collect them when they finish, instead of rendering them again.
+- **Sound in previews:** clips are rendered without audio (the song goes under the final cut),
+  so the board plays each clip with the song muxed in, lined up with the clip's frames,
+  including the lead-in. These preview copies are cached in `.clipgen/preview/`; the clips
+  themselves stay silent.
 - Stars, notes and candidates are kept in `.clipgen/board.json`. The board rescans every few
   seconds, so new ComfyUI outputs appear on their own. It listens on 127.0.0.1 only.
 - Ancestry needs PNGs saved with metadata (ComfyUI's default). JPEG/WebP files are shown but

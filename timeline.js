@@ -205,7 +205,7 @@ function loop() {
 }
 function seek(t) { audio.currentTime = Math.max(0, Math.min(t, dur() - 0.02)); draw(); }
 function playPause() { audio.paused ? audio.play() : audio.pause(); }
-audio.onplay = () => $("tlPlay").textContent = "Pause";
+audio.onplay = () => { $("tlPlay").textContent = "Pause"; document.querySelectorAll("video").forEach(v => v.pause()); };
 audio.onpause = () => { $("tlPlay").textContent = "Play"; draw(); };
 
 // ------------------------------------------------------------------ lyrics editing

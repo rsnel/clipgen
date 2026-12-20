@@ -1041,6 +1041,41 @@ class Board:
         return (f"Restored {base}'s settings from that take, but the clip doesn't match any more: something "
                 f"outside the shot changed (defaults, workflow, a still, or the shots around it).")
 
+    def with_audio(self, nid):
+        """A clip with the song under it, for watching in the board (the clip file itself stays silent).
+
+        The song starts where the clip's audio slice started, lead-in frames included, so lips
+        and music line up the same way they will in the final cut."""
+        n = self.nodes.get(nid)
+        pr = self.project
+        if not n or n["type"] != "clip" or not pr:
+            return None
+        clip = Path(n["paths"][0]["path"])
+        h = nid[1:]
+        try:
+            meta = json.loads(clip.with_suffix(".json").read_text())
+            a0 = float(meta["start"]) - float(meta["lead"]) / float(meta["fps"])
+        except (OSError, ValueError, KeyError, ZeroDivisionError):
+            sh = next((x for x in pr.order if not x.reuse and x.hash == h), None)
+            if not sh:
+                return None
+            a0 = sh.a0
+        dst = self.work / "preview" / f"{h}_{cg.sha_file(pr.song)[:8]}.mp4"
+        if dst.exists():
+            return dst
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_name(f"{dst.stem}.{secrets.token_hex(3)}.tmp.mp4")
+        src = ["-ss", f"{a0:.4f}", "-i", str(pr.song)] if a0 >= 0 else ["-i", str(pr.song)]
+        af = ["-af", f"adelay={round(-a0 * 1000)}:all=1"] if a0 < 0 else []
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(clip), *src, "-map", "0:v:0", "-map", "1:a:0",
+                            "-c:v", "copy", *af, "-c:a", "aac", "-b:a", "192k", "-shortest",
+                            "-movflags", "+faststart", str(tmp)], capture_output=True)
+        if r.returncode or not tmp.exists():
+            tmp.unlink(missing_ok=True)
+            return None
+        tmp.replace(dst)
+        return dst
+
     # ---- media
     def node_path(self, nid):
         n = self.nodes.get(nid)
@@ -1204,7 +1239,10 @@ def make_handler(board):
                 if p:
                     return self.send_file(p)
             if len(parts) == 2 and parts[0] in ("file", "thumb"):
-                p = board.node_path(parts[1]) if parts[0] == "file" else board.thumb(parts[1])
+                p = None
+                if parts[0] == "file" and parts[1].startswith("c"):
+                    p = board.with_audio(parts[1])        # clips play with the song under them
+                p = p or (board.node_path(parts[1]) if parts[0] == "file" else board.thumb(parts[1]))
                 if p:
                     return self.send_file(p)
             self.send_json({"error": "not found"}, 404)

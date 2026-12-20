@@ -330,7 +330,7 @@ function drawInsp() {
   if (!n) { el.innerHTML = `<p class="hint">That image is gone (moved or deleted).</p>`; return; }
   const m = n.meta || {};
   const media = n.type === "clip"
-    ? `<video class="preview" src="/file/${n.id}" controls loop muted autoplay playsinline></video>`
+    ? `<video class="preview" src="/file/${n.id}" controls loop playsinline data-sound></video>`
     : `<img class="preview" src="/file/${n.id}" alt="">`;
   const models = (m.models || []).map(x => `${esc(x.name)} <span class="hint">(${esc(x.role)})</span>`).join("<br>");
   const uses = inShots(n.id);
@@ -390,7 +390,7 @@ function drawShot(s) {
     <h2>${esc(s.id)}</h2>
     <div class="sub">${fmt(s.start)} – ${fmt(s.end)} · ${(s.end - s.start).toFixed(2)} s · ${esc(s.workflow)}</div>
     ${s.problem ? `<div class="hint" style="color:var(--warn)">${esc(s.problem)}</div>` : ""}
-    ${s.clip ? `<video class="preview" src="/file/${s.clip}" controls loop muted autoplay playsinline></video>`
+    ${s.clip ? `<video class="preview" src="/file/${s.clip}" controls loop playsinline data-sound></video>`
              : still ? `<img class="preview" src="/file/${still.id}" alt="" data-go="${still.id}" style="cursor:pointer">` : ""}
     <h3>Clip</h3>
     <div id="renderBox">${renderBox(s)}</div>
@@ -530,6 +530,17 @@ function drawLineage(id) {
   });
 }
 
+// clips play with the song: start with sound if the browser allows it, else muted;
+// and never at the same time as the timeline
+function wireVideos() {
+  document.querySelectorAll("video[data-sound]").forEach(v => {
+    if (v.dataset.wired) return;
+    v.dataset.wired = "1";
+    v.addEventListener("play", () => { const a = document.getElementById("tlAudio"); if (a && !a.paused) a.pause(); });
+    v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
+  });
+}
+new MutationObserver(wireVideos).observe(document.getElementById("insp"), { childList: true, subtree: true });
 function drawAll() {
   const p = S.project;
   $("meta").textContent = `${p.name}${p.song ? " · " + p.song + " · " + fmt(p.duration) : ""} · ${S.shots.length} shots · ${S.nodes.length} images and clips`;
