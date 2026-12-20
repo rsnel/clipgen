@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """clipgen: build a music video shot by shot with a local ComfyUI.
 
   stems   split the song into lead vocals + the rest (demucs)
@@ -154,6 +155,93 @@ def load_lrc(path, song_dur):
     return lines
 
 
+def lrc_time(t):
+    cs = max(0, round(t * 100))
+    return f"[{cs // 6000:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}]"
+
+
+def write_lrc(path, lines, title=""):
+    """lines in sung order: (start, end, text); start None = not timed yet (kept as bare text,
+    which LRC readers and load_lrc skip). An empty stamp marks where a line ends."""
+    out = [f"[ti:{title}]"] if title else []
+    for i, (a, b, text) in enumerate(lines):
+        if a is None:
+            out.append(text)
+            continue
+        out.append(lrc_time(a) + text)
+        nxt = next((l[0] for l in lines[i + 1:] if l[0] is not None), None)
+        if b is not None and (nxt is None or nxt - b > 0.03):
+            out.append(lrc_time(b))
+    Path(path).write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+def read_lyrics(path, song_dur):
+    """All lines in file order, timed or not: [{n, start, end, text}] (n numbers timed lines)."""
+    timed = {(round(l.start, 2), l.text): l for l in load_lrc(path, song_dur)} if Path(path).exists() else {}
+    out = []
+    if not Path(path).exists():
+        return out
+    for raw in Path(path).read_text(encoding="utf-8-sig").splitlines():
+        stamps = TS.findall(raw)
+        text = TS.sub("", raw).strip()
+        if stamps:
+            if not text:
+                continue
+            for mm, ss in stamps:
+                l = timed.get((round(int(mm) * 60 + float(ss), 2), text))
+                if l:
+                    out.append({"n": l.n, "start": l.start, "end": l.end, "text": text})
+        elif text and not re.match(r"^\[[^\]]*\]$", text):
+            out.append({"n": None, "start": None, "end": None, "text": text})
+    return out
+
+
+NEW_PROJECT = """# clipgen shot list. Each shot runs until the next one starts.
+song: {song}
+vocals: {vocals}
+lyrics: {lyrics}
+# bpm, first_beat and beats_per_bar are set from the board's beat grid
+
+output: {{width: 1920, height: 1080, fps: 24, fit: crop, loudness: -14, dir: out}}
+comfy: {{url: "http://127.0.0.1:8188", dir: ~/ComfyUI}}
+
+vars:
+  identity: >-
+    PASTE the "Her identity" text from claudia.gallery/claudia/ here
+  style: photographic, cinematic lighting, fine film grain
+
+workflows:
+  sing:                          # LTX-2.3 image+audio to video, exported with Export (API)
+    file: workflows/ltx23_a2v_api.json
+    fps: 24
+    frames: 8n+1
+    audio: vocals
+    lead_in: 2
+    max_seconds: 8
+
+defaults:
+  workflow: sing
+  image: stills/{{id}}.png
+  prompt: "{{identity}}. {{scene}} {{sung}} {{style}}"
+  negative: blurry, distorted face, extra fingers, text, watermark
+
+shots:
+  - id: s01
+    scene: ""
+"""
+
+
+def new_project(path, song, vocals=None, lyrics=None):
+    path = Path(path).resolve()
+    rel = lambda p: os.path.relpath(Path(p).resolve(), path.parent)
+    lyr = Path(lyrics) if lyrics else path.with_name(Path(song).stem + ".lrc")
+    if not lyr.exists():
+        lyr.write_text("")
+    path.write_text(NEW_PROJECT.format(song=rel(song), lyrics=rel(lyr),
+                                       vocals=rel(vocals) if vocals else "stems/vocals.wav    # clipgen.py stems"))
+    return path
+
+
 # --------------------------------------------------------------- workflows
 
 MARKER_KEYS = {
@@ -234,6 +322,7 @@ class Workflow:
     width: int = None
     height: int = None
     sets: dict = field(default_factory=dict)
+    missing: str = None
 
     def frames(self, dur):
         need = max(1, math.ceil(dur * self.fps - 1e-6))
@@ -264,9 +353,11 @@ def load_workflow(name, spec, base):
     if isinstance(spec, str):
         spec = {"file": spec}
     path = (base / spec["file"]).expanduser().resolve()
-    if not path.exists():
-        raise PlanError(f"workflow '{name}': {path} not found")
-    api = json.loads(path.read_text())
+    missing = None
+    if path.exists():
+        api = json.loads(path.read_text())
+    else:                     # keep planning; shots that use it just can't render yet
+        api, missing = {}, f"{spec['file']} not found"
     if "nodes" in api and "links" in api:
         raise PlanError(f"workflow '{name}': {path.name} is in UI format. In ComfyUI use "
                         f"Workflow > Export (API) and point clipgen at that file.")
@@ -287,7 +378,7 @@ def load_workflow(name, spec, base):
         raise PlanError(f"workflow '{name}': audio must be vocals, mix or none")
     return Workflow(name, path, api, sha_obj(api), float(spec["fps"]), step, offset, audio,
                     int(spec.get("lead_in", 0)), float(spec.get("max_seconds") or 0),
-                    spec.get("width"), spec.get("height"), dict(spec.get("set") or {}))
+                    spec.get("width"), spec.get("height"), dict(spec.get("set") or {}), missing)
 
 
 # ------------------------------------------------------------------ project
@@ -350,7 +441,9 @@ class Project:
         self.vocals = self.p(cfg["vocals"]) if cfg.get("vocals") else None
         if self.vocals and not self.vocals.exists():
             raise PlanError(f"vocals not found: {self.vocals}")
-        self.lines = load_lrc(self.p(cfg["lyrics"]), self.song_dur) if cfg.get("lyrics") else []
+        self.lyrics_path = self.p(cfg["lyrics"]) if cfg.get("lyrics") else None
+        self.lines = load_lrc(self.lyrics_path, self.song_dur) \
+            if self.lyrics_path and self.lyrics_path.exists() else []
         self.vars = {k: str(v) for k, v in (cfg.get("vars") or {}).items()}
         self.bpm = cfg.get("bpm")
         self.first_beat = float(cfg.get("first_beat", 0))
@@ -535,6 +628,8 @@ class Project:
 
     def setup_gen(self, shot):
         wf = shot.wf
+        if wf.missing:
+            shot.problem = f"workflow {wf.name}: {wf.missing}"
         shot.need, shot.total = wf.frames(shot.dur)
         shot.lead = shot.total - shot.need if wf.step > 1 else wf.lead_in
         # extra frames the frame rule forces on us go to the front, as lead-in
@@ -1608,6 +1703,8 @@ def main():
     s.add_argument("--comfy", help="ComfyUI folder (the one with output/ and input/)")
     s.add_argument("--port", type=int, default=8765)
     s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--song", help="start a new project for this song (when the shots file doesn't exist)")
+    s.add_argument("--vocals", help="the song's vocal stem, from clipgen.py stems")
     s = sub.add_parser("join", help="join rendered shots with the song")
     s.add_argument("shots")
     s.add_argument("--preview", action="store_true", help="stills or grey for shots not rendered yet")
@@ -1622,7 +1719,7 @@ def main():
         elif a.cmd == "board":
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             import board
-            board.serve(a.shots, a.comfy, a.host, a.port)
+            board.serve(a.shots, a.comfy, a.host, a.port, song=a.song, vocals=a.vocals)
         else:
             pr = Project(a.shots)
             if a.cmd == "plan":

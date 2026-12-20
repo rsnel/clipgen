@@ -271,3 +271,9 @@ python clipgen.py board shots.yaml --comfy ~/ComfyUI      # then open http://127
 From claudia.gallery/use: release under your own name, credit "Claudia is an open character
 by anabology (claudia.gallery)", label what was AI-made, and name the tools you used
 (for example the models above, ComfyUI and clipgen).
+
+## License
+
+clipgen is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. See [LICENSE](LICENSE).

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds a synthetic song + lyrics + workflows and runs clipgen against a mock ComfyUI.
 # Usage: sh tests/selftest.sh   (needs ffmpeg, python3, pyyaml; no GPU, no ComfyUI)
 set -e

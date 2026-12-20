@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A stand-in for ComfyUI's HTTP API, for testing clipgen without a GPU.
 
 It reads the frame count, fps, image, audio and prompt from the workflow the

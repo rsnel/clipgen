@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """clipgen board: a local storyboard and image-ancestry browser.
 
     python clipgen.py board shots.yaml --comfy ~/ComfyUI
@@ -499,6 +500,10 @@ class Board:
                     "shots": self.shots_json,
                     "nodes": sorted(self.nodes.values(), key=lambda n: -n["time"]),
                     "board": {k: self.state[k] for k in ("stars", "notes", "cand", "history")},
+                    "grid": {"bpm": self.cfg_value("bpm"), "first_beat": self.cfg_value("first_beat", 0.0),
+                             "beats_per_bar": self.cfg_value("beats_per_bar", 4)},
+                    "has_vocals": bool(pr and pr.vocals),
+                    "lyrics_version": self.lyrics_state()["version"] if pr else None,
                     "yaml": {"version": self.yaml_version(), "editable": YAML is not None,
                              "workflows": sorted(pr.workflows) if pr else []}}
 
@@ -725,6 +730,182 @@ class Board:
         p = self.project.out_dir / name
         return p if p.is_file() else None
 
+    # ---- timeline: audio, lyrics, beats
+    def cfg_value(self, key, default=None):
+        pr = self.project
+        return pr.cfg.get(key, default) if pr else default
+
+    def media(self, which):
+        pr = self.project
+        if not pr:
+            return None
+        return pr.song if which == "song" else pr.vocals if which == "vocals" else None
+
+    def peaks(self, which, rate=100):
+        """Loudness envelope (0-255 per 1/rate s) for drawing a waveform, cached."""
+        src = self.media(which)
+        if not src or not src.exists():
+            return None
+        dst = self.work / f"peaks_{cg.sha_file(src)[:16]}_{rate}.json"
+        if dst.exists():
+            return json.loads(dst.read_text())
+        sr = 8000
+        r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-ac", "1", "-ar", str(sr),
+                            "-f", "s16le", "-"], capture_output=True)
+        import array
+        a = array.array("h", r.stdout[: len(r.stdout) // 2 * 2])
+        step = sr // rate
+        vals = [max(abs(min(a[i:i + step])), abs(max(a[i:i + step]))) for i in range(0, len(a) - step + 1, step)]
+        top = max(vals) or 1
+        out = {"rate": rate, "peaks": [min(255, round(255 * v / top)) for v in vals]}
+        dst.write_text(json.dumps(out))
+        return out
+
+    def lyrics_state(self):
+        pr = self.project
+        if not pr or not pr.lyrics_path:
+            return {"version": None, "lines": [], "path": None}
+        p = pr.lyrics_path
+        ver = hashlib.sha256(p.read_bytes()).hexdigest()[:16] if p.exists() else "none"
+        return {"version": ver, "path": self.rel(p), "lines": cg.read_lyrics(p, pr.song_dur)}
+
+    def save_lyrics(self, version, lines, mapping, yaml_version):
+        """Write the .lrc and keep 'at: line N' in the shot list pointing at the same lines."""
+        pr = self.project
+        if not pr:
+            raise ValueError("no project")
+        with self.lock:
+            cur = self.lyrics_state()
+            if version and cur["version"] not in (version, None) and version != "none":
+                raise ValueError("the lyrics file changed on disk; reload the board and tap again")
+            path = pr.lyrics_path or pr.song.with_suffix(".lrc")
+            old_lines = {ln.n: ln for ln in pr.lines}
+            backup = None
+            if path.exists():
+                bdir = self.work / "lrc_backups"
+                bdir.mkdir(parents=True, exist_ok=True)
+                backup = bdir / f"{path.stem}_{datetime.now():%Y%m%d-%H%M%S}_{secrets.token_hex(2)}.lrc"
+                shutil.copyfile(path, backup)
+            clean = []
+            for l in lines:
+                t = str(l.get("text", "")).strip()
+                if t:
+                    a, b = l.get("start"), l.get("end")
+                    clean.append((None if a is None else float(a), None if b is None or a is None else float(b), t))
+            cg.write_lrc(path, clean, pr.song.stem)
+            mapping = {int(k): (int(v) if v else None) for k, v in (mapping or {}).items()}
+            line_re = re.compile(r"^\s*line\s+(\d+)(\s+end)?(.*)$")
+
+            def change(doc):
+                if "lyrics" not in doc:
+                    doc.insert(1, "lyrics", os.path.relpath(path, self.root))
+                n_fixed = 0
+                for _, _, e in self.entries(doc):
+                    at = e.get("at")
+                    m = line_re.match(str(at)) if isinstance(at, str) else None
+                    if not m:
+                        continue
+                    old = int(m[1])
+                    new = mapping.get(old, old)
+                    if new == old:
+                        continue
+                    if new:
+                        e["at"] = f"line {new}{m[2] or ''}{m[3]}"
+                    else:          # that line is gone: keep the cut where it was, in seconds
+                        ln = old_lines.get(old)
+                        e["at"] = round(pr.anchor(at, "lyrics"), 2) if ln else e["at"]
+                    n_fixed += 1
+                return n_fixed
+            try:
+                fixed = self.edit(yaml_version, change)
+            except ValueError:
+                if backup:
+                    shutil.copyfile(backup, path)
+                raise
+        n = sum(1 for l in clean if l[0] is not None)
+        return f"Saved {n} timed lines to {self.rel(path)}" + (f"; renumbered {fixed} cuts" if fixed else "")
+
+    def detect_beats(self):
+        pr = self.project
+        if not pr:
+            raise ValueError("no project")
+        cache = self.work / f"beats_{cg.sha_file(pr.song)[:16]}.json"
+        if cache.exists():
+            return json.loads(cache.read_text())
+        try:
+            import librosa
+            import numpy as np
+        except ImportError:
+            raise ValueError("beat detection needs librosa: pip install librosa (or tap the tempo with B)")
+        y, sr = librosa.load(str(pr.song), sr=22050, mono=True)
+        onset = librosa.onset.onset_strength(y=y, sr=sr)
+        _, frames = librosa.beat.beat_track(onset_envelope=onset, sr=sr)
+        times = librosa.frames_to_time(frames, sr=sr)
+        if len(times) < 8:
+            raise ValueError("found too few beats to make a grid; tap the tempo with B instead")
+        k = np.arange(len(times))
+        period, t0 = np.polyfit(k, times, 1)                 # a straight grid through all beats
+        strength = onset[frames]
+        phase = int(np.argmax([strength[p::4].mean() for p in range(4)]))   # loudest of every 4th: bar starts
+        first = t0 + phase * period
+        bar = 4 * period
+        first -= np.floor(first / bar) * bar                 # bar 1 = the first bar start at or after 0:00
+        out = {"bpm": round(60 / period, 3), "first_beat": round(float(first), 3), "beats_per_bar": 4,
+               "beats": [round(float(t), 3) for t in times]}
+        cache.write_text(json.dumps(out))
+        return out
+
+    def beats_cached(self):
+        pr = self.project
+        if not pr:
+            return None
+        cache = self.work / f"beats_{cg.sha_file(pr.song)[:16]}.json"
+        return json.loads(cache.read_text()) if cache.exists() else None
+
+    def save_grid(self, version, bpm, first_beat, bpb):
+        def change(doc):
+            keys = list(doc.keys())
+            pos = keys.index("lyrics") + 1 if "lyrics" in keys else 1
+            for i, (k, v) in enumerate((("bpm", round(float(bpm), 3)), ("first_beat", round(float(first_beat), 3)),
+                                        ("beats_per_bar", int(bpb)))):
+                if k in doc:
+                    doc[k] = v
+                else:
+                    doc.insert(pos + i, k, v)
+            return f"Saved the beat grid: {float(bpm):g} bpm, bar 1 at {cg.fmt_t(float(first_beat))}."
+        return self.edit(version, change)
+
+    def add_cut(self, t, at, version):
+        """Start a new shot at time t (written as 'at'), splitting the shot that runs there."""
+        pr = self.project
+        if not pr:
+            raise ValueError("no project")
+        t = float(t)
+        host = None
+        for base, parts in pr.groups.items():
+            if parts[0].start < t < parts[-1].end:
+                host = base
+        if not host:
+            raise ValueError("there is already a cut there")
+        new = self.new_id(host)
+
+        def change(doc):
+            i, _ = self.find(doc, host)
+            m = CommentedMap()
+            m["id"] = new
+            m["at"] = self.coerce("at", at)
+            m["scene"] = ""
+            doc["shots"].insert(i + 1, m)
+            return f"Cut at {cg.fmt_t(t)}: new shot {new}."
+        return self.edit(version, change), new
+
+    def new_id(self, host):
+        taken = set(self.project.groups) if self.project else set()
+        if re.fullmatch(r"s\d+[a-z]*", host):
+            return next(f"s{i:02d}" for i in range(1, 1000) if f"s{i:02d}" not in taken)
+        return next(f"{host}{c}" for c in "bcdefghijklmnopqrstuvwxyz" + "".join(map(str, range(2, 99)))
+                    if f"{host}{c}" not in taken)
+
     # ---- editing the shot list
     def yaml_version(self):
         try:
@@ -819,9 +1000,7 @@ class Board:
             raise ValueError(f"no shot {after}")
         g = pr.groups[after]
         mid = round((g[0].start + g[-1].end) / 2, 2)
-        taken = set(pr.groups)
-        new = next(f"{after}{c}" for c in "bcdefghijklmnopqrstuvwxyz" + "".join(map(str, range(2, 99)))
-                   if f"{after}{c}" not in taken)
+        new = self.new_id(after)
 
         def change(doc):
             i, _ = self.find(doc, after)
@@ -921,7 +1100,8 @@ class JobLog:
 
 # ------------------------------------------------------------------- server
 
-CTYPE = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+CTYPE = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg", ".m4a": "audio/mp4",
+         ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
          ".mp4": "video/mp4", ".html": "text/html; charset=utf-8"}
 
 
@@ -1004,6 +1184,16 @@ def make_handler(board):
                     self.end_headers()
                     self.wfile.write(fr)
                     return
+            if len(parts) == 2 and parts[0] == "media":
+                p = board.media(parts[1])
+                if p and p.exists():
+                    return self.send_file(p)
+            if len(parts) == 3 and parts[:2] == ["api", "peaks"]:
+                return self.send_json(board.peaks(parts[2]) or {"error": "no audio"})
+            if parts == ["api", "lyrics"]:
+                return self.send_json(board.lyrics_state())
+            if parts == ["api", "beats"]:
+                return self.send_json(board.beats_cached() or {})
             if parts == ["api", "jobs"]:
                 return self.send_json({"jobs": board.jobs_state()})
             if len(parts) == 2 and parts[0] == "out":
@@ -1052,6 +1242,17 @@ def make_handler(board):
                     msg = board.delete_shot(body["base"], body.get("version"))
                 elif path == "/api/take/restore":
                     msg = board.restore_take(body["id"], body.get("version"))
+                elif path == "/api/lyrics":
+                    msg = board.save_lyrics(body.get("version"), body.get("lines") or [], body.get("map"),
+                                            body.get("yaml_version"))
+                elif path == "/api/beats/detect":
+                    return self.send_json(board.detect_beats())
+                elif path == "/api/grid":
+                    msg = board.save_grid(body.get("version"), body["bpm"], body["first_beat"],
+                                          body.get("beats_per_bar", 4))
+                elif path == "/api/cut":
+                    msg, new = board.add_cut(body["t"], body["at"], body.get("version"))
+                    return self.send_json({"ok": True, "message": msg, "new": new, "version": board.version})
                 elif path == "/api/rescan":
                     board.scan(force=True)
                     msg = "ok"
@@ -1063,7 +1264,13 @@ def make_handler(board):
     return H
 
 
-def serve(shots, comfy=None, host="127.0.0.1", port=8765, interval=5.0):
+def serve(shots, comfy=None, host="127.0.0.1", port=8765, interval=5.0, song=None, vocals=None):
+    if not Path(shots).exists():
+        if not song:
+            sys.exit(f"clipgen: {shots} doesn't exist; to start a new project give --song (and --vocals "
+                     f"from clipgen.py stems)")
+        cg.new_project(shots, song, vocals)
+        print(f"Started a new project in {shots}")
     board = Board(shots, comfy)
     print("Indexing images…", flush=True)
     board.scan(force=True)
