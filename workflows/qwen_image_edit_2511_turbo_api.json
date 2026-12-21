@@ -195,7 +195,7 @@
  "89:8": {
   "inputs": {
    "samples": [
-    "89:65",
+    "400",
     0
    ],
    "vae": [
@@ -296,6 +296,18 @@
   },
   "_meta": {
    "title": "Output size IN_WIDTH IN_HEIGHT IN_BATCH=batch_size"
+  }
+ },
+ "400": {
+  "class_type": "UnloadAllModels",
+  "inputs": {
+   "value": [
+    "89:65",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "Unload All Models (frees the diffusion model before the VAE decode)"
   }
  }
 }

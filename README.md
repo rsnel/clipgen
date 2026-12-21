@@ -127,8 +127,12 @@ looked up there:
 | `ltx23_ia2v_halfres_plus_api.json` | LTX-2.3 image+audio to video, all options | the half-res workflow below plus optional end frame (`end_image:`), character sheet (`ref_sheet:`, Ingredients IC-LoRA) and latent pass-on (`continue:`); the start frame is optional too. Parts whose input isn't given are left out (see *Optional parts*) |
 | `ltx23_ia2v_halfres_f2lf_api.json` | the same, with an end frame | for shots with `end_image:` (set as `end_file:`) |
 | `ltx23_ia2v_halfres_api.json` | LTX-2.3 image+audio to video | one stage at half of IN_WIDTH × IN_HEIGHT, no prompt enhancer, no audio track, *Unload All Models* (SeanScripts/ComfyUI-Unload-Model) before an untiled decode |
-| `qwen_image_2512_turbo_api.json` | Qwen-Image 2512 | 4-step Lightning LoRA on |
-| `qwen_image_edit_2511_turbo_api.json` | Qwen-Image-Edit 2511 | 4 steps, CFG 1 with its Lightning LoRA; IN_IMAGE / IN_IMAGE2 / IN_IMAGE3, unused references are unplugged |
+| `qwen_image_2512_turbo_api.json` | Qwen-Image 2512 | 4-step Lightning LoRA on; *Unload All Models* before the VAE decode |
+| `qwen_image_edit_2511_turbo_api.json` | Qwen-Image-Edit 2511 | 4 steps, CFG 1 with its Lightning LoRA; IN_IMAGE / IN_IMAGE2 / IN_IMAGE3, unused references are unplugged; output size from IN_WIDTH × IN_HEIGHT; *Unload All Models* before the VAE decode |
+
+All of them use *Unload All Models* from SeanScripts/ComfyUI-Unload-Model: on 16 GB, ComfyUI
+otherwise keeps most of the diffusion model on the card and the VAE decode runs out of memory.
+The model then loads again for the next job (a few seconds when it is still in the RAM cache).
 
 They name the model files they were made with; if yours differ, open them in ComfyUI, fix the
 loaders and export them again under your own name. To use your own workflows:
