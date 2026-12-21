@@ -368,6 +368,13 @@ async function moveCut(s, to) {
 
 // ------------------------------------------------------------------ mouse
 cv.addEventListener("mousedown", e => {
+  if (e.button === 1) {          // middle button: drag the view
+    e.preventDefault();
+    drag = { kind: "pan", x0: e.clientX, s0: scroll.scrollLeft };
+    cv.style.cursor = "grabbing";
+    return;
+  }
+  if (e.button !== 0) return;
   const st = S(); if (!st) return;
   const x = e.offsetX, y = e.offsetY, t = T(x), tol = 6 / pps;
   if (y >= LANES.shot[0]) {
@@ -398,6 +405,7 @@ cv.addEventListener("mousedown", e => {
 });
 window.addEventListener("mousemove", e => {
   if (!drag) return;
+  if (drag.kind === "pan") { scroll.scrollLeft = drag.s0 - (e.clientX - drag.x0); return; }
   const rect = cv.getBoundingClientRect(), t = T(e.clientX - rect.left);
   if (drag.kind === "scrub") seek(t);
   else if (drag.kind === "line") {
@@ -415,6 +423,7 @@ window.addEventListener("mousemove", e => {
 window.addEventListener("mouseup", async () => {
   const d = drag; drag = null;
   if (!d) return;
+  if (d.kind === "pan") { cv.style.cursor = ""; return; }
   if (d.kind === "line") { updateButtons(); markDirty(); }
   if (d.kind === "cut" && Math.abs(d.to.t - d.shot.start) > 0.005) {
     if (L.dirty && String(d.to.at).startsWith("line")) d.to.at = +d.to.t.toFixed(2);
@@ -429,8 +438,14 @@ cv.addEventListener("dblclick", e => {
   if (i >= 0) editLine(i);
 });
 cv.addEventListener("wheel", e => {
-  if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoom(e.deltaY < 0 ? 1.25 : 0.8, e.offsetX); }
+  // wheel zooms around the mouse; sideways scrolling (touchpad, Shift+wheel) moves the view
+  e.preventDefault();
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroll.clientWidth : 1;
+  const dx = (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * unit, dy = e.shiftKey ? 0 : e.deltaY * unit;
+  if (Math.abs(dx) > Math.abs(dy)) scroll.scrollLeft += dx;
+  else if (dy) zoom(Math.exp(-Math.max(-300, Math.min(300, dy)) * 0.0025), e.offsetX);
 }, { passive: false });
+cv.addEventListener("auxclick", e => { if (e.button === 1) e.preventDefault(); });
 scroll.addEventListener("scroll", draw);
 window.addEventListener("resize", () => { if (pps * dur() < scroll.clientWidth) fit(); sync(); });
 
