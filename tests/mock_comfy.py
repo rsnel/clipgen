@@ -74,8 +74,50 @@ def generate(pid, api, cid=None, extra=None):
         RUNNING.discard(pid)
 
 
+def png_with_prompt(src_png, dst, api):
+    """Copy a PNG adding ComfyUI's 'prompt' text chunk, so ancestry can be read back."""
+    import zlib
+    data = Path(src_png).read_bytes()
+    body = b"prompt\0" + json.dumps(api).encode("latin-1", "replace")
+    chunk = struct.pack(">I", len(body)) + b"tEXt" + body + struct.pack(">I", zlib.crc32(b"tEXt" + body) & 0xffffffff)
+    i = data.index(b"IHDR") + 4 + 13 + 4            # right after the IHDR chunk
+    Path(dst).write_bytes(data[:i] + chunk + data[i:])
+
+
+def generate_images(pid, api, cid):
+    save = next(k for k, n in api.items() if n["class_type"] == "SaveImage")
+    lat = next((n["inputs"] for n in api.values() if n["class_type"] == "EmptySD3LatentImage"), {})
+    batch = int(lat.get("batch_size", 1))
+    w, h = int(lat.get("width", 1024)), int(lat.get("height", 1024))
+    src = next((n["inputs"]["image"] for n in api.values() if n["class_type"] == "LoadImage"), None)
+    prefix = api[save]["inputs"]["filename_prefix"]
+    sub = str(Path(prefix).parent); (OUT / sub).mkdir(parents=True, exist_ok=True)
+    for step in range(1, 5):
+        time.sleep(0.2)
+        ws_send(cid, 1, json.dumps({"type": "progress", "data": {"value": step, "max": 4, "prompt_id": pid, "node": "s"}}).encode())
+    files = []
+    for i in range(batch):
+        tmp = OUT / sub / f"tmp_{pid}_{i}.png"
+        inp = ["-i", str(INP / src)] if src else ["-f", "lavfi", "-i", f"testsrc2=s={w}x{h}"]
+        vf = f"hue=h={(i + 1) * 70}" + ("" if src else "")
+        subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", *inp, "-vf", vf, "-frames:v", "1", str(tmp)], check=True)
+        name = f"{Path(prefix).name}_{len(list((OUT / sub).glob('*.png'))):05d}_.png"
+        png_with_prompt(tmp, OUT / sub / name, api); tmp.unlink()
+        files.append({"filename": name, "subfolder": sub, "type": "output"})
+    with open(LOG, "a") as f:
+        f.write(json.dumps({"pid": pid, "kind": "image", "batch": batch, "size": [w, h],
+                            "loads": [n["inputs"]["image"] for n in api.values() if n["class_type"] == "LoadImage"],
+                            "prompt": next((n["inputs"].get("prompt") or n["inputs"].get("text") for n in api.values()
+                                            if n["_meta"]["title"].startswith("IN_PROMPT")), None),
+                            "steps": [n["inputs"].get("steps") for n in api.values() if n["class_type"] == "KSampler"]}) + "\n")
+    HISTORY[pid] = {"status": {"status_str": "success", "completed": True, "messages": []},
+                    "outputs": {save: {"images": files}}}
+
+
 def _generate(pid, api, cid=None, extra=None):
     time.sleep(DELAY)
+    if any(n["class_type"] == "SaveImage" for n in api.values()):
+        return generate_images(pid, api, cid)
     img0 = node_val(api, "LoadImage", "image")
     if (extra or {}).get("VHS_latentpreview"):
         frames = anim_frames()
@@ -197,7 +239,7 @@ class H(BaseHTTPRequestHandler):
             api = body["prompt"]
             with open(LOG, "a") as f:
                 f.write(json.dumps({"extra_data": body.get("extra_data"), "client": body.get("client_id")}) + "\n")
-            if not any(n["class_type"] == "SaveVideo" for n in api.values()):
+            if not any(n["class_type"] in ("SaveVideo", "SaveImage") for n in api.values()):
                 return self.send({"error": "no output", "node_errors": {"x": "no output"}}, 400)
             pid = str(uuid.uuid4())
             threading.Thread(target=generate, args=(pid, api, body.get("client_id"), body.get("extra_data"))).start()

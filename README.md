@@ -29,7 +29,14 @@ board's timeline then does the rest:
    left edge) to move it. Cuts snap to beats, bars or lyric lines, and are written as
    `at: bar 9.3` or `at: line 4`, so they stay put when the grid or lyric timing changes.
    Hold Shift while dragging to place a cut freely.
-4. **Shots:** click a shot to give it a scene, a start frame and a prompt, then *Render clip*.
+4. **Stills:** *Make an image* (or *Make a still for this shot* in a shot) runs Qwen-Image 2512
+   (*Generate*) or Qwen-Image-Edit 2511 (*Edit*, with up to three images dragged in from the
+   gallery: the image to change, then references). Both run as 4-step turbo workflows. Prompts
+   can use the shot list's variables (`{identity}`, `{style}`, and with a shot `{scene}`,
+   `{lyrics}`). Results are saved in `images/`, appear in the gallery with their ancestry, and
+   become candidates of the chosen shot; *Use* makes one its start frame. *Edit this image* on
+   any image starts an edit from it.
+5. **Shots:** click a shot to give it a scene, a start frame and a prompt, then *Render clip*.
 
 The command-line route below (tapper.html, `init`, editing YAML by hand) still works the same.
 
@@ -59,6 +66,18 @@ Lip-synced shots get the lead-vocal stem cut to the exact length of the shot. Wi
 backing track, the mouth follows the voice and not the drums.
 
 ## 3. Prepare the workflows (once per model)
+
+clipgen comes with workflows in `workflows/`; a `file:` that isn't found next to the shot list is
+looked up there:
+
+| file | what | notes |
+|---|---|---|
+| `ltx23_ia2v_halfres_api.json` | LTX-2.3 image+audio to video | one stage at half of IN_WIDTH × IN_HEIGHT, no prompt enhancer, no audio track, *Unload All Models* (SeanScripts/ComfyUI-Unload-Model) before an untiled decode |
+| `qwen_image_2512_turbo_api.json` | Qwen-Image 2512 | 4-step Lightning LoRA on |
+| `qwen_image_edit_2511_turbo_api.json` | Qwen-Image-Edit 2511 | 4 steps, CFG 1 with its Lightning LoRA; IN_IMAGE / IN_IMAGE2 / IN_IMAGE3, unused references are unplugged |
+
+They name the model files they were made with; if yours differ, open them in ComfyUI, fix the
+loaders and export them again under your own name. To use your own workflows:
 
 clipgen drives any ComfyUI workflow. It finds the nodes to change by their **titles**.
 

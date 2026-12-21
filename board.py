@@ -244,6 +244,9 @@ class Board:
         stills = self.root / "stills"
         if stills.is_dir():
             r.append((stills, "still", True))
+        made = self.root / "images"
+        if made.is_dir():
+            r.append((made, "made", True))
         if (self.work / "frames").is_dir():
             r.append((self.work / "frames", "frame", False))
         if self.project:
@@ -404,6 +407,9 @@ class Board:
         return str(p)
 
     def resolve_load(self, name):
+        ref = re.search(r"clipgen_ref_([0-9a-f]{16})\.", name)
+        if ref:
+            return "i" + ref[1]
         m = re.match(r"^(.*?)(?: \[(input|output|temp)\])?$", name)
         rel, kind = m[1], m[2] or "input"
         if not self.comfy:
@@ -503,6 +509,8 @@ class Board:
                     "grid": {"bpm": self.cfg_value("bpm"), "first_beat": self.cfg_value("first_beat", 0.0),
                              "beats_per_bar": self.cfg_value("beats_per_bar", 4)},
                     "has_vocals": bool(pr and pr.vocals),
+                    "vars": sorted(pr.vars) if pr else [],
+                    "image_workflows": self.image_workflows(),
                     "lyrics_version": self.lyrics_state()["version"] if pr else None,
                     "yaml": {"version": self.yaml_version(), "editable": YAML is not None,
                              "workflows": sorted(pr.workflows) if pr else []}}
@@ -576,7 +584,7 @@ class Board:
         return f"{self.rel(dest)} is now {shot_id}'s start frame"
 
     # ---- jobs
-    def enqueue(self, kind, shot=None):
+    def enqueue(self, kind, shot=None, spec=None):
         with self.lock:
             if kind == "render":
                 if not self.project or shot not in self.project.by_id:
@@ -587,9 +595,10 @@ class Board:
                 if r["state"] == "blocked":
                     raise ValueError(f"{shot} can't render yet: {r['reason']}")
             for j in self.jobs:
-                if j["kind"] == kind and j["shot"] == shot and j["state"] in ("queued", "running"):
+                if kind != "image" and j["kind"] == kind and j["shot"] == shot and j["state"] in ("queued", "running"):
                     raise ValueError("that is already queued")
-            job = {"id": secrets.token_hex(4), "kind": kind, "shot": shot, "state": "queued",
+            job = {"id": secrets.token_hex(4), "kind": kind, "shot": shot, "state": "queued", "spec": spec,
+                   "result_ids": [],
                    "log": [], "live": "", "t0": None, "t1": None, "queued": time.time(), "result": None,
                    "cur": shot, "progress": None, "pvn": 0, "pv": None, "pvmime": None,
                    "anim": None, "frames": {}, "fv": {}}
@@ -630,7 +639,9 @@ class Board:
             try:
                 with self.render_lock, contextlib.redirect_stdout(out):
                     pr = cg.Project(self.shots_path)
-                    if job["kind"] == "render":
+                    if job["kind"] == "image":
+                        ok = self.run_image(pr, job)
+                    elif job["kind"] == "render":
                         failed = cg.render(pr, only=[job["shot"]],
                                            stop=lambda: job["state"] == "cancelling",
                                            on_event=lambda k, d: self.job_event(job, k, d))
@@ -652,6 +663,37 @@ class Board:
                 self.scan(force=True)
             except Exception:
                 pass
+
+    def run_image(self, pr, job):
+        sp_ = job["spec"]
+        refs = []
+        for rid in sp_.get("refs") or []:
+            if not rid:
+                continue
+            p = self.node_path(rid)
+            if not p:
+                raise ValueError(f"reference image {rid} is gone")
+            refs.append(p)
+        shot = pr.by_id.get(sp_.get("shot")) if sp_.get("shot") else None
+        paths, seed = cg.make_images(pr, sp_["mode"], sp_.get("prompt") or "", sp_.get("negative"), refs,
+                                     sp_.get("width"), sp_.get("height"), sp_.get("seed"), sp_.get("batch", 1),
+                                     shot=shot, on_event=lambda k, d: self.job_event(job, k, d))
+        job["result_ids"] = ["i" + cg.sha_file(p)[:16] for p in paths]
+        job["seed"] = seed
+        if shot:
+            for rid in job["result_ids"]:
+                self.candidate(shot.id, rid, True)
+        return True
+
+    def image_workflows(self):
+        pr = self.project
+        out = {}
+        for kind, default in cg.IMAGE_WORKFLOWS.items():
+            spec = ((pr.cfg.get("images") or {}).get(kind) if pr else None) or default
+            f = spec.get("file") if isinstance(spec, dict) else spec
+            p = (self.root / f).expanduser()
+            out[kind] = {"file": f, "ok": p.exists() or (cg.BUILTIN_WORKFLOWS / f).exists()}
+        return out
 
     def save_jobs(self):
         keep = [{k: (v[-80:] if k == "log" else v) for k, v in j.items() if k not in ("pv", "frames", "fv")}
@@ -1269,6 +1311,13 @@ def make_handler(board):
                 elif path == "/api/render":
                     board.enqueue("render", body["shot"])
                     msg = f"Queued {body['shot']}."
+                elif path == "/api/image":
+                    spec = {k: body.get(k) for k in ("mode", "prompt", "negative", "refs", "width", "height",
+                                                     "seed", "batch", "shot")}
+                    if spec["mode"] not in ("generate", "edit"):
+                        raise ValueError("mode is generate or edit")
+                    job = board.enqueue("image", spec.get("shot"), spec)
+                    return self.send_json({"ok": True, "message": "Queued.", "job": job["id"], "version": board.version})
                 elif path == "/api/join":
                     board.enqueue("join")
                     msg = "Queued a join."

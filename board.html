@@ -69,6 +69,22 @@ button.danger { border-color:#7a4a3a; }
 #tlHelp { inset:auto 18% 12% auto; width:min(440px,90vw); font-size:13px; }
 #tlHelp kbd { font:11.5px var(--mono); background:var(--panel2); border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 5px; }
 
+/* image form */
+.modes { display:flex; gap:6px; margin:8px 0 4px; }
+.modes button.on { background:var(--clay-soft); border-color:var(--clay); }
+.slots { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:6px 0; }
+.slot { border:1px dashed #4a5058; border-radius:7px; min-height:96px; position:relative; overflow:hidden; display:grid; place-items:center;
+  text-align:center; font-size:11.5px; color:var(--dim); padding:4px; background:#17191c; }
+.slot.over { border-color:var(--blue); background:rgba(107,155,240,.12); }
+.slot img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+.slot .x { position:absolute; right:3px; top:3px; padding:0 6px; font-size:12px; }
+.slot .lab { position:absolute; left:0; right:0; bottom:0; background:rgba(0,0,0,.65); color:var(--ink); font-size:11px; padding:2px 4px; }
+#imgForm label { display:grid; grid-template-columns:90px minmax(0,1fr); gap:4px 10px; align-items:start; margin:6px 0; font-size:13px; }
+#imgForm label span { color:var(--dim); padding-top:6px; }
+#imgForm textarea, #imgForm input, #imgForm select { width:100%; padding:5px 8px; font-size:13.5px; }
+.results { display:grid; grid-template-columns:repeat(auto-fill,minmax(110px,1fr)); gap:8px; margin-top:8px; }
+.results img { width:100%; aspect-ratio:16/10; object-fit:cover; border-radius:6px; cursor:pointer; border:1px solid var(--line); }
+
 /* storyboard strip */
 #strip { display:flex; align-items:flex-start; gap:8px; overflow-x:auto; padding:10px 16px 12px; border-bottom:1px solid var(--line); background:#17191c; }
 .card { flex:none; background:var(--panel); border:1px solid var(--line); border-radius:8px; overflow:hidden; cursor:pointer;
@@ -144,6 +160,7 @@ textarea { width:100%; min-height:56px; padding:7px 9px; resize:vertical; }
   <h1>Story<b>board</b></h1>
   <span id="meta">loading…</span>
   <input id="search" type="search" placeholder="Search prompts and file names">
+  <button id="newImg" class="primary">Make an image</button>
   <button id="rescan">Rescan</button>
   <button id="joinBtn" title="Join every rendered shot with the song (missing shots become stills)">Join</button>
   <span id="jobs"></span>
@@ -211,6 +228,7 @@ $("filters").innerHTML = FILTERS.map(([k, l]) => `<button data-f="${k}">${l}</bu
 $("filters").onclick = e => { const b = e.target.closest("button"); if (b) { filter = b.dataset.f; drawGallery(); } };
 $("search").oninput = e => { query = e.target.value.toLowerCase(); drawGallery(); };
 $("rescan").onclick = () => post("/api/rescan", {}, "Rescanned.");
+$("newImg").onclick = () => { if (!unsaved()) openImageForm(); };
 
 function status(msg, err) { $("status").textContent = msg; $("status").className = err ? "err" : ""; $("status").title = msg; }
 
@@ -334,6 +352,7 @@ function shotSelect(id) {
 function drawInsp() {
   const el = $("insp");
   if (!sel) return;
+  if (sel.form) return drawImageForm();
   if (sel.shot) return drawShot(SH[sel.shot]);
   const n = N[sel.id];
   if (!n) { el.innerHTML = `<p class="hint">That image is gone (moved or deleted).</p>`; return; }
@@ -349,6 +368,7 @@ function drawInsp() {
     ${media}
     <div class="row">
       <button id="star">${S.board.stars[n.id] ? "★ Starred" : "☆ Star"}</button>
+      ${n.type === "image" ? `<button id="editImg">Edit this image</button>` : ""}
       ${n.type === "image" ? shotSelect() : ""}
     </div>
     ${n.type === "clip" && !n.current ? `<div class="row"><span class="hint">An older take of ${esc(n.base)}.</span>${n.restorable ? `<button data-restore="${esc(n.id)}">Restore this take</button>` : ""}</div>` : ""}
@@ -373,6 +393,7 @@ function drawInsp() {
     <h3>Note</h3>
     <textarea id="note" placeholder="Why you like it, what to fix…">${esc(S.board.notes[n.id] || "")}</textarea>`;
   $("star").onclick = () => post("/api/star", { id: n.id, on: !S.board.stars[n.id] });
+  if ($("editImg")) $("editImg").onclick = () => openImageForm({ mode: "edit", refs: [n.id, IF.refs[1], IF.refs[2]] });
   $("note").onchange = e => post("/api/note", { id: n.id, text: e.target.value }, "Note saved.");
   if ($("useIt")) {
     $("asShot").onchange = e => { selShot = e.target.value; drawStrip(); };
@@ -408,6 +429,7 @@ function drawShot(s) {
     <h3>Edit shot</h3>
     ${editForm(s)}
     <h3>Start frame</h3>
+    <div class="row"><button data-makestill="${esc(s.id)}">Make a still for this shot</button></div>
     <div>${s.image.kind === "file" ? (still ? `<a href="#" data-go="${still.id}">${esc(s.image.rel)}</a>` : `${esc(s.image.rel)} <span class="hint">(not there yet)</span>`) : esc(s.image.text || "none")}</div>
     ${s.clip ? `<div class="row"><button data-go="${s.clip}">Clip's ancestry</button></div>` : ""}
     ${s.lyrics ? `<h3>Sung</h3><div>${esc(s.lyrics)}</div>` : ""}
@@ -421,6 +443,70 @@ function drawShot(s) {
     ${!s.assignable && s.image.kind !== "file" ? `<p class="hint">This shot's start frame is ${esc(s.image.text)}. To give it a still of its own, set image: in the shot list.</p>` : ""}`;
   pollJobs();
   wireForm(s);
+}
+// ---------- making images (Qwen-Image 2512 / Qwen-Image-Edit 2511)
+const SIZES = [["1664x928", "16:9 · 1664×928"], ["928x1664", "9:16 · 928×1664"], ["1328x1328", "1:1 · 1328×1328"],
+  ["1472x1104", "4:3 · 1472×1104"], ["1104x1472", "3:4 · 1104×1472"], ["1584x1056", "3:2 · 1584×1056"]];
+const IF = { mode: "generate", prompt: "", negative: "", refs: [null, null, null], size: "1664x928", seed: "", batch: "2", shot: "", job: null };
+try { Object.assign(IF, JSON.parse(localStorage.getItem("clipgen-imgform") || "{}"), { job: null }); } catch (e) {}
+const saveIF = () => { try { localStorage.setItem("clipgen-imgform", JSON.stringify(IF)); } catch (e) {} };
+function openImageForm(patch) { Object.assign(IF, patch || {}); saveIF(); sel = { form: true }; drawGallery(); drawInsp(); }
+function drawImageForm() {
+  const wfs = S.image_workflows || {};
+  const w = wfs[IF.mode] || {};
+  const slotLab = ["Image to change (sets the size)", "Reference 2", "Reference 3"];
+  const slots = IF.refs.map((id, i) => `<div class="slot" data-slot="${i}">${id && N[id] ? `<img src="/thumb/${esc(id)}" alt=""><button type="button" class="x" data-unslot="${i}" title="Remove">✕</button><span class="lab">${esc(slotLab[i])}</span>` : `${esc(slotLab[i])}<br>drag an image here`}</div>`).join("");
+  const vars = (S.vars || []).map(v => `{${v}}`).join(" ");
+  $("insp").innerHTML = `
+    <h2>Make an image</h2>
+    <div class="modes"><button data-mode="generate" class="${IF.mode === "generate" ? "on" : ""}">Generate · Qwen-Image 2512</button>
+      <button data-mode="edit" class="${IF.mode === "edit" ? "on" : ""}">Edit · Qwen-Image-Edit 2511</button></div>
+    ${w.ok === false ? `<p class="hint" style="color:var(--warn)">Workflow ${esc(w.file)} not found.</p>` : ""}
+    <form id="imgForm">
+      ${IF.mode === "edit" ? `<div class="slots">${slots}</div>
+        <p class="hint">Drag images from the gallery into the slots. Refer to them in the prompt as image 1, image 2, image 3, e.g. "Put the woman from image 2 behind the desk in image 1".</p>` : ""}
+      <label><span>Prompt</span><textarea name="prompt" rows="5" placeholder="${IF.mode === "edit" ? "What to change" : "What to make"}">${esc(IF.prompt)}</textarea></label>
+      <p class="hint" style="margin:-2px 0 4px 100px">${vars ? `Shot-list variables work here: ${esc(vars)}` : ""}${IF.shot ? `; for a shot also {scene}, {lyrics}, {@id.scene}` : ""}</p>
+      ${IF.mode === "generate" ? `<label><span>Negative</span><input name="negative" value="${esc(IF.negative)}" placeholder="the workflow's own if empty"></label>
+        <label><span>Size</span><select name="size">${SIZES.map(([v, l]) => `<option value="${v}" ${IF.size === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
+      <label><span>How many</span><select name="batch">${[1, 2, 3, 4].map(n => `<option ${String(IF.batch) === String(n) ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+      <label><span>Seed</span><input name="seed" inputmode="numeric" value="${esc(IF.seed)}" placeholder="random"></label>
+      <label><span>For shot</span><select name="shot"><option value="">— none —</option>${S.shots.map(x => `<option ${IF.shot === x.id ? "selected" : ""}>${esc(x.id)}</option>`).join("")}</select></label>
+      <p class="hint" style="margin:-2px 0 4px 100px">The results become that shot's candidates.</p>
+      <div class="row"><button class="primary" type="submit">Make ${IF.mode === "edit" ? "the edit" : "image"}${+IF.batch > 1 ? "s" : ""}</button></div>
+    </form>
+    <div id="imgjob"></div>`;
+  const f = $("imgForm");
+  f.oninput = () => {
+    for (const k of ["prompt", "negative", "size", "batch", "seed", "shot"]) if (f.elements[k]) IF[k] = f.elements[k].value;
+    saveIF();
+  };
+  f.onsubmit = async e => {
+    e.preventDefault(); f.oninput();
+    const [width, height] = IF.mode === "generate" ? IF.size.split("x").map(Number) : [null, null];
+    const refs = IF.mode === "edit" ? IF.refs.filter(Boolean) : [];
+    if (IF.mode === "edit" && !IF.refs[0]) return status("Drag the image to change into the first slot.", true);
+    const d = await post("/api/image", { mode: IF.mode, prompt: IF.prompt, negative: IF.mode === "generate" ? IF.negative : null,
+      refs, width, height, seed: IF.seed, batch: +IF.batch, shot: IF.shot || null }, "Queued; the result shows up below and in the gallery.");
+    if (d.job) { IF.job = d.job; pollJobs(); }
+  };
+  pollJobs();
+}
+function imageJobPanel() {
+  const el = $("imgjob"); if (!el) return;
+  const j = IF.job ? J.find(x => x.id === IF.job) : [...J].reverse().find(x => x.kind === "image");
+  if (!j) { el.innerHTML = ""; return; }
+  const running = ["running", "cancelling"].includes(j.state);
+  const res = (j.result_ids || []).filter(id => N[id]);
+  const html = `<div class="jobbox"><span class="st-${j.state}">${esc(j.state)}</span>${j.t0 ? " · " + dur((j.t1 || Date.now() / 1000) - j.t0) : ""}
+    ${j.progress && j.progress[1] ? ` · step ${j.progress[0]}/${j.progress[1]}` : ""}
+    ${["queued", "running"].includes(j.state) ? ` <button data-cancel="${j.id}">Cancel</button>` : ""}
+    ${running && j.progress && j.progress[1] ? `<div class="bar"><i style="width:${Math.round(100 * j.progress[0] / j.progress[1])}%"></i></div>` : ""}
+    ${running && j.pvn ? `<img class="pv" alt="Sampler preview" src="/api/preview/${j.id}?n=${j.pvn}">` : ""}
+    ${res.length ? `<div class="results">${res.map(id => `<img src="/thumb/${esc(id)}" data-go="${esc(id)}" alt="" title="Open">`).join("")}</div>
+      <div class="row">${j.seed != null ? `<span class="hint">seed ${esc(j.seed)}</span><button type="button" data-seed="${esc(j.seed)}">Use this seed</button>` : ""}</div>` : ""}
+    ${j.state === "failed" ? `<pre>${esc((j.log || []).slice(-6).join("\n"))}</pre>` : ""}</div>`;
+  if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
 }
 const FIELDS = [["at", "Starts at", "text", "12.5 · 1:02.5 · line 4 -0.2 · bar 9.3"], ["workflow", "Workflow", "select"],
   ["image", "Start frame", "text", "stills/{id}.png · @prev.last · @v1.at:1.5"], ["scene", "Scene", "area"],
@@ -481,11 +567,26 @@ function wireForm(s) {
     if (!d.error) { editDirty = null; selShot = prev && prev.base !== s.base ? prev.id : null; sel = selShot ? { shot: selShot } : null; drawAll(); }
   };
 }
+$("insp").addEventListener("dragover", e => { const sl = e.target.closest(".slot"); if (sl) { e.preventDefault(); sl.classList.add("over"); } });
+$("insp").addEventListener("dragleave", e => { const sl = e.target.closest(".slot"); if (sl) sl.classList.remove("over"); });
+$("insp").addEventListener("drop", e => {
+  const sl = e.target.closest(".slot"); if (!sl) return;
+  e.preventDefault();
+  const id = e.dataTransfer.getData("text/plain");
+  if (N[id] && N[id].type === "image") { IF.refs[+sl.dataset.slot] = id; saveIF(); drawImageForm(); }
+});
 $("insp").onclick = e => {
-  const t = e.target.closest("[data-go],[data-use],[data-drop],[data-goshot],[data-render],[data-cancel],[data-restore]");
+  const t = e.target.closest("[data-go],[data-use],[data-drop],[data-goshot],[data-render],[data-cancel],[data-restore],[data-mode],[data-unslot],[data-seed],[data-makestill]");
   if (!t) return;
   e.preventDefault();
   if ((t.dataset.go || t.dataset.goshot) && unsaved()) return;
+  if (t.dataset.mode) { IF.mode = t.dataset.mode; saveIF(); return drawImageForm(); }
+  if (t.dataset.unslot) { IF.refs[+t.dataset.unslot] = null; saveIF(); return drawImageForm(); }
+  if (t.dataset.seed) { IF.seed = t.dataset.seed; saveIF(); return drawImageForm(); }
+  if (t.dataset.makestill) {
+    const sh = SH[t.dataset.makestill];
+    return openImageForm({ mode: "generate", shot: sh.id, prompt: IF.shot === sh.id && IF.prompt ? IF.prompt : "{identity}. {scene} {style}" });
+  }
   if (t.dataset.go) { sel = { id: t.dataset.go }; drawGallery(); drawInsp(); }
   else if (t.dataset.goshot) { selShot = t.dataset.goshot; sel = { shot: selShot }; drawAll(); }
   else if (t.dataset.render) { post("/api/render", { shot: t.dataset.render }); setTimeout(pollJobs, 300); }
@@ -565,7 +666,7 @@ function drawAll() {
 // ---------- jobs
 let J = [], jobStates = {};
 const dur = sec => sec < 60 ? `${Math.round(sec)} s` : `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, "0")}`;
-const jobName = j => j.kind === "join" ? "join" : j.shot;
+const jobName = j => j.kind === "join" ? "join" : j.kind === "image" ? (j.spec && j.spec.mode === "edit" ? "edit" : "image") : j.shot;
 async function pollJobs() {
   try { J = (await (await fetch("/api/jobs")).json()).jobs; } catch (e) { return; }
   let finished = false;
@@ -574,7 +675,7 @@ async function pollJobs() {
   const queued = J.filter(j => j.state === "queued");
   const lastJoin = [...J].reverse().find(j => j.kind === "join" && j.state === "done" && j.result);
   const step = j => j.progress && j.progress[1] ? ` · step ${j.progress[0]}/${j.progress[1]}` : "";
-  $("jobs").innerHTML = (run ? `<span><b>${run.state === "cancelling" ? "Stopping" : "Rendering"} ${esc(run.kind === "join" ? "join" : run.cur || run.shot)}</b> · ${dur(Date.now() / 1000 - run.t0)}${step(run)}</span><button data-cancel="${run.id}">Cancel</button>` : "")
+  $("jobs").innerHTML = (run ? `<span><b>${run.state === "cancelling" ? "Stopping" : "Rendering"} ${esc(run.kind === "render" ? run.cur || run.shot : jobName(run))}</b> · ${dur(Date.now() / 1000 - run.t0)}${step(run)}</span><button data-cancel="${run.id}">Cancel</button>` : "")
     + (queued.length ? `<span>${queued.length} queued</span>` : "")
     + (!run && lastJoin ? `<a href="/out/${encodeURIComponent(lastJoin.result)}" target="_blank" rel="noopener">${esc(lastJoin.result)}</a>` : "");
   updateAnim(run);
@@ -612,6 +713,7 @@ async function pollJobs() {
       const pre = panel.querySelector("pre"); if (pre) pre.scrollTop = pre.scrollHeight;
     }
   }
+  imageJobPanel();
   if (finished) { status(`${jobName(finished)}: ${finished.state}${finished.result ? " → " + finished.result : ""}`, finished.state !== "done"); load(true); }
 }
 // animated previews: VideoHelperSuite sends the frames one by one; play them as a loop

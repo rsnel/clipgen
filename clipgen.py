@@ -222,13 +222,17 @@ vars:
   style: photographic, cinematic lighting, fine film grain
 
 workflows:
-  sing:                          # LTX-2.3 image+audio to video, exported with Export (API)
-    file: workflows/ltx23_a2v_api.json
+  sing:                          # LTX-2.3 image+audio to video (comes with clipgen; or your own Export (API))
+    file: ltx23_ia2v_halfres_api.json
     fps: 24
     frames: 8n+1
     audio: vocals
     lead_in: 2
     max_seconds: 8
+
+images:                          # for making stills in the board (these come with clipgen)
+  generate: qwen_image_2512_turbo_api.json
+  edit: qwen_image_edit_2511_turbo_api.json
 
 defaults:
   workflow: sing
@@ -360,10 +364,16 @@ class Workflow:
         return []
 
 
+BUILTIN_WORKFLOWS = Path(__file__).resolve().parent / "workflows"
+IMAGE_WORKFLOWS = {"generate": "qwen_image_2512_turbo_api.json", "edit": "qwen_image_edit_2511_turbo_api.json"}
+
+
 def load_workflow(name, spec, base):
     if isinstance(spec, str):
         spec = {"file": spec}
     path = (base / spec["file"]).expanduser().resolve()
+    if not path.exists() and (BUILTIN_WORKFLOWS / spec["file"]).exists():
+        path = BUILTIN_WORKFLOWS / spec["file"]      # one of the workflows that come with clipgen
     missing = None
     if path.exists():
         api = json.loads(path.read_text())
@@ -1174,6 +1184,86 @@ def extract_frame(clip, idx, dst):
          "-frames:v", "1", "-fps_mode", "passthrough", dst], "ffmpeg")
 
 
+# ------------------------------------------------------------------ images
+
+REF_MARKERS = ["IN_IMAGE", "IN_IMAGE2", "IN_IMAGE3"]
+
+
+def drop_node(api, nid):
+    """Remove a loader and every input that links to it (for optional reference images)."""
+    api.pop(nid, None)
+    for n in api.values():
+        for k in [k for k, v in n.get("inputs", {}).items() if is_link(v) and str(v[0]) == str(nid)]:
+            del n["inputs"][k]
+
+
+def make_images(pr, kind, prompt, negative=None, refs=(), width=None, height=None, seed=None,
+                batch=1, shot=None, on_event=None):
+    """Run an image workflow (generate: Qwen-Image 2512, edit: Qwen-Image-Edit 2511 by default).
+
+    refs are image files for IN_IMAGE, IN_IMAGE2, IN_IMAGE3; unused ones are unplugged. Returns
+    (paths of the saved images in the project's images/ folder, seed)."""
+    spec = (pr.cfg.get("images") or {}).get(kind) or {"file": IMAGE_WORKFLOWS[kind]}
+    spec = dict(spec) if isinstance(spec, dict) else {"file": spec}
+    wf = load_workflow(kind, dict(spec, fps=spec.get("fps", 1)), pr.root)
+    if wf.missing:
+        raise PlanError(f"image workflow {kind}: {wf.missing}")
+    text = pr.expand(prompt, shot) if shot else re.sub(r"\{(\w+)\}", lambda m: pr.vars.get(m[1], m[0]), prompt)
+    if not text.strip():
+        raise PlanError("write a prompt first")
+    api = copy.deepcopy(wf.api)
+    comfy = Comfy(pr.comfy_url, pr.comfy_input, on_event=on_event,
+                  preview=pr.comfy_preview if on_event else None)
+    comfy.req("/system_stats")
+    seed = int(seed) if seed not in (None, "") else int.from_bytes(os.urandom(6), "big")
+    values = {"IN_PROMPT": text, "IN_SEED": seed, "IN_BATCH": max(1, min(8, int(batch or 1)))}
+    if negative is not None and str(negative).strip():
+        values["IN_NEGATIVE"] = str(negative)
+    if width and height:
+        values["IN_WIDTH"], values["IN_HEIGHT"] = int(width) // 16 * 16, int(height) // 16 * 16
+    refs = [Path(r) for r in refs if r]
+    for i, m in enumerate(REF_MARKERS):
+        targets = wf.targets(m)
+        if i < len(refs):
+            if not targets:
+                raise PlanError(f"the {kind} workflow takes {i} reference image{'s' if i != 1 else ''}, not {len(refs)}")
+            # named after the content, so the board can tell which image this was
+            name = f"clipgen_ref_{sha_file(refs[i])[:16]}{refs[i].suffix.lower()}"
+            values[m] = comfy.upload(refs[i], name)
+        elif targets:
+            if i == 0:
+                raise PlanError(f"the {kind} workflow needs an image to work on")
+            for nid, _ in targets:
+                drop_node(api, nid)
+    for marker, val in values.items():
+        for nid, key in wf.targets(marker):
+            if nid in api:
+                api[nid]["inputs"][key] = val
+    outs = [nid for nid, _ in find_markers(api).get("OUT_IMAGE", [])]
+    for nid in outs or list(api):
+        if "filename_prefix" in api[nid].get("inputs", {}):
+            api[nid]["inputs"]["filename_prefix"] = f"clipgen/{kind}"
+    print(f"{kind}: {text[:100]}{'...' if len(text) > 100 else ''}  (seed {seed})")
+    try:
+        outputs = comfy.wait(comfy.queue(api), kind)
+        files = [it for nid in (outs or list(outputs)) for it in (outputs.get(nid) or {}).get("images", [])
+                 if isinstance(it, dict) and it.get("type", "output") == "output"]
+        if not files:
+            raise ComfyError("the workflow finished but saved no image (needs a Save Image node)")
+        out_dir = pr.root / "images"
+        out_dir.mkdir(exist_ok=True)
+        paths = []
+        stem = stamp_name(kind)
+        for i, it in enumerate(files, 1):
+            dst = out_dir / f"{stem}_{i}{Path(it['filename']).suffix or '.png'}"
+            comfy.download(it, dst).rename(dst)
+            paths.append(dst)
+        print(f"saved {len(paths)} image{'s' if len(paths) != 1 else ''} in {out_dir.name}/")
+        return paths, seed
+    finally:
+        comfy.close()
+
+
 # ------------------------------------------------------------------ render
 
 def materialize(pr, spec, shot):
@@ -1570,7 +1660,7 @@ def check_workflow(path):
                                      f"(untitled: any video saved by node {', '.join(savers) or '?'})"))
     if "IN_PROMPT" not in find_markers(wf.api):
         print("  -> title the positive prompt node IN_PROMPT")
-    if not wf.targets("IN_FRAMES") and not wf.targets("IN_SECONDS"):
+    if not wf.targets("IN_FRAMES") and not wf.targets("IN_SECONDS") and "OUT_IMAGE" not in find_markers(wf.api):
         print("  -> title the node that sets the clip length IN_FRAMES (or IN_SECONDS)")
 
 
