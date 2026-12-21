@@ -273,6 +273,8 @@ function inShots(id) {
   const out = [];
   for (const s of S.shots) {
     if (s.image.id === id) out.push([s.id, "start frame"]);
+    if (s.endframe && s.endframe.id === id) out.push([s.id, "end frame"]);
+    if (s.sheet && s.sheet.id === id) out.push([s.id, "character sheet"]);
     if (s.clip === id) out.push([s.id, "clip"]);
     if ((S.board.cand[s.id] || []).includes(id)) out.push([s.id, "candidate"]);
   }
@@ -290,7 +292,7 @@ function drawStrip() {
     const inner = picId ? "" : `<div class="ref">${esc(s.image.kind === "file" ? (s.image.exists ? "" : "no still yet\n" + s.image.rel) : s.image.text || "")}</div>`;
     const nc = (S.board.cand[s.id] || []).length;
     return `<div class="card ${selShot === s.id ? "sel" : ""}" data-shot="${esc(s.id)}" style="width:${w}px">
-      <div class="pic" ${pic}>${inner}<span class="t">${fmt(s.start)}</span>${s.end && s.end.id ? `<span class="endpic" title="ends on this frame" style="background-image:url('/thumb/${esc(s.end.id)}')"></span>` : ""}
+      <div class="pic" ${pic}>${inner}<span class="t">${fmt(s.start)}</span>${s.endframe && s.endframe.id ? `<span class="endpic" title="ends on this frame" style="background-image:url('/thumb/${esc(s.endframe.id)}')"></span>` : ""}
         <span class="badges">${nc ? `<span class="badge cand" title="candidates">${nc}</span>` : ""}${s.clip ? `<span class="badge clip" title="clip rendered">▶</span>` : s.ready && s.ready.state === "pending" ? `<span class="badge" title="running in ComfyUI">…</span>` : ""}${s.problem ? `<span class="badge prob" title="${esc(s.problem)}">!</span>` : ""}</span></div>
       <div class="cap"><b>${esc(s.id)}</b> <span>${esc(s.lyrics || s.scene || (s.workflow === "reuse" ? s.image.text : "—"))}</span></div></div>`;
   }).join("");
@@ -351,7 +353,8 @@ function shotSelect(id) {
   const opts = S.shots.filter(s => s.workflow !== "reuse" && (s.id === s.base || s.id.endsWith("#1")))
     .map(s => `<option value="${esc(s.base)}" ${s.base === (SH[selShot] || {}).base ? "selected" : ""}>${esc(s.base)}</option>`).join("");
   return opts ? `<select id="asShot" aria-label="Shot">${opts}</select>
-    <button id="addCand">Add as candidate</button><button class="primary" id="useIt">Use as start frame</button><button id="useEnd">Use as end frame</button>` : "";
+    <button id="addCand">Add as candidate</button><button class="primary" id="useIt">Use as start frame</button><button id="useEnd">Use as end frame</button>
+    <button id="useSheet" title="Character sheet for the Ingredients IC-LoRA: keeps her looking the same">Use as character sheet</button><button id="useSheetAll" title="Sets ref_sheet: under defaults:">… for all shots</button>` : "";
 }
 function syncUseButtons() {
   const b = $("asShot") && $("asShot").value, s = S.shots.find(x => x.base === b);
@@ -409,6 +412,8 @@ function drawInsp() {
     $("addCand").onclick = () => post("/api/candidate", { shot: $("asShot").value, id: n.id, on: true }, `Added to ${$("asShot").value}'s candidates.`);
     $("useIt").onclick = () => post("/api/assign", { shot: $("asShot").value, id: n.id });
     $("useEnd").onclick = () => post("/api/assign", { shot: $("asShot").value, id: n.id, role: "end" });
+    $("useSheet").onclick = () => post("/api/assign", { shot: $("asShot").value, id: n.id, role: "sheet" });
+    $("useSheetAll").onclick = () => post("/api/assign", { shot: $("asShot").value, id: n.id, role: "sheet_all" });
   }
   drawLineage(n.id);
 }
@@ -417,7 +422,7 @@ function renderBox(s) {
   if (r.state === "rendered") return `<span class="st-done">Rendered.</span> <span class="hint">For another take, change <code>seed:</code> for ${esc(s.base)} in the shot list; the board picks it up.</span>`;
   if (r.state === "pending") return `<span class="st-running">Still running in ComfyUI</span> <span class="hint">from an earlier session; the board collects the clip when it finishes.</span>`;
   if (r.state === "blocked") return `<span class="st-failed">Can't render yet:</span> ${esc(r.reason)}`;
-  const also = (r.also || []).length ? `<div class="hint">Renders ${r.also.map(esc).join(", ")} first, because this shot starts from ${r.also.length > 1 ? "their" : "its"} frames.</div>` : "";
+  const also = (r.also || []).length ? `<div class="hint">Renders ${r.also.map(esc).join(", ")} first, because this shot builds on ${r.also.length > 1 ? "them" : "it"}.</div>` : "";
   const src = r.source ? `<div class="hint">This shot reuses ${esc(r.source)}; rendering makes that clip.</div>` : "";
   return `<button class="primary" data-render="${esc(s.id)}">Render clip</button>${also}${src}`;
 }
@@ -442,9 +447,14 @@ function drawShot(s) {
     <div class="row"><button data-makestill="${esc(s.id)}">Make a still for this shot</button></div>
     <div>${s.image.kind === "file" ? (still ? `<a href="#" data-go="${still.id}">${esc(s.image.rel)}</a>` : `${esc(s.image.rel)} <span class="hint">(not there yet)</span>`) : esc(s.image.text || "none")}</div>
     <h3>End frame</h3>
-    <div>${!s.end ? `<span class="hint">none: the clip ends wherever the motion goes. Add one with <b>End</b> on a candidate, or type <code>@next.image</code> in the form to end on the next shot's start frame.</span>`
-      : s.end.id ? `<a href="#" data-go="${esc(s.end.id)}">${esc(s.end.rel || s.end.text)}</a>${s.end.kind === "ref" ? ` <span class="hint">(${esc(s.end.text)})</span>` : ""}`
-      : `${esc(s.end.rel || s.end.text)} <span class="hint">${s.end.kind === "file" ? "(not there yet)" : ""}</span>`}</div>
+    <div>${!s.endframe ? `<span class="hint">none: the clip ends wherever the motion goes. Add one with <b>End</b> on a candidate, or type <code>@next.image</code> in the form to end on the next shot's start frame.</span>`
+      : s.endframe.id ? `<a href="#" data-go="${esc(s.endframe.id)}">${esc(s.endframe.rel || s.endframe.text)}</a>${s.endframe.kind === "ref" ? ` <span class="hint">(${esc(s.endframe.text)})</span>` : ""}`
+      : `${esc(s.endframe.rel || s.endframe.text)} <span class="hint">${s.endframe.kind === "file" ? "(not there yet)" : ""}</span>`}</div>
+    <h3>Character sheet</h3>
+    <div>${!s.sheet ? `<span class="hint">none. Pick a sheet image and choose <b>Use as character sheet</b> (needs the Ingredients IC-LoRA).</span>`
+      : s.sheet.id ? `<a href="#" data-go="${esc(s.sheet.id)}">${esc(s.sheet.rel)}</a>${"ref_sheet" in s.own ? "" : ` <span class="hint">(from defaults)</span>`}`
+      : `${esc(s.sheet.rel || s.sheet.text)} <span class="hint">${s.sheet.rel ? "(not there yet)" : ""}</span>`}</div>
+    ${s.continues ? `<h3>Continues</h3><div>carries on from the last latent frames of <a href="#" data-goshot="${esc(s.continues)}">${esc(s.continues)}</a>; no start frame needed</div>` : ""}
     ${s.clip ? `<div class="row"><button data-go="${s.clip}">Clip's ancestry</button></div>` : ""}
     ${s.lyrics ? `<h3>Sung</h3><div>${esc(s.lyrics)}</div>` : ""}
     ${s.scene ? `<h3>Scene</h3><div>${esc(s.scene)}</div>` : ""}
@@ -452,7 +462,7 @@ function drawShot(s) {
     <h3>Candidates</h3>
     ${cands.length ? `<div class="cands">${cands.map(id => `
       <div class="cand ${s.image.id === id ? "cur" : ""}"><img src="/thumb/${esc(id)}" data-go="${esc(id)}" alt="" title="${esc(N[id] ? N[id].paths[0].rel : "gone")}">
-        <div>${s.assignable ? `<button data-use="${esc(id)}" ${s.image.id === id ? "disabled" : ""} title="Use as start frame">${s.image.id === id ? "Start ✓" : "Start"}</button>` : ""}<button data-useend="${esc(id)}" ${s.end && s.end.id === id ? "disabled" : ""} title="Use as end frame">${s.end && s.end.id === id ? "End ✓" : "End"}</button><button data-drop="${esc(id)}" title="Remove from candidates">✕</button></div></div>`).join("")}</div>`
+        <div>${s.assignable ? `<button data-use="${esc(id)}" ${s.image.id === id ? "disabled" : ""} title="Use as start frame">${s.image.id === id ? "Start ✓" : "Start"}</button>` : ""}<button data-useend="${esc(id)}" ${s.endframe && s.endframe.id === id ? "disabled" : ""} title="Use as end frame">${s.endframe && s.endframe.id === id ? "End ✓" : "End"}</button><button data-drop="${esc(id)}" title="Remove from candidates">✕</button></div></div>`).join("")}</div>`
       : `<p class="hint">Drag images from the gallery onto this shot in the strip to collect candidates.</p>`}
     ${!s.assignable && s.image.kind !== "file" ? `<p class="hint">This shot's start frame is ${esc(s.image.text)}. To give it a still of its own, set image: in the shot list.</p>` : ""}`;
   pollJobs();
@@ -524,7 +534,9 @@ function imageJobPanel() {
 }
 const FIELDS = [["at", "Starts at", "text", "12.5 · 1:02.5 · line 4 -0.2 · bar 9.3"], ["workflow", "Workflow", "select"],
   ["image", "Start frame", "text", "stills/{id}.png · @prev.last · @v1.at:1.5"],
-  ["end_image", "End frame", "text", "none · stills/{id}_end.png · @next.image"], ["scene", "Scene", "area"],
+  ["end_image", "End frame", "text", "none · stills/{id}_end.png · @next.image"],
+  ["continue", "Continue from", "text", "@prev · @v1 · parts (split parts only) · no"],
+  ["ref_sheet", "Character sheet", "text", "stills/claudia_sheet.png · none"], ["scene", "Scene", "area"],
   ["prompt", "Prompt", "area"], ["negative", "Negative", "text"], ["seed", "Seed", "seed"],
   ["like", "Like shot", "text", "another shot's id"], ["reuse", "Reuse clip of", "text", "@v2"]];
 let editDirty = null;

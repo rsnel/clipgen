@@ -39,7 +39,7 @@ try:
 except ImportError:          # editing the shot list from the board needs ruamel.yaml
     YAML = None
 
-EDITABLE = {"at", "workflow", "image", "end_image", "scene", "action", "prompt", "negative", "seed", "like", "reuse", "audio"}
+EDITABLE = {"at", "workflow", "image", "end_image", "ref_sheet", "continue", "scene", "action", "prompt", "negative", "seed", "like", "reuse", "audio"}
 
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 HERE = Path(__file__).resolve().parent
@@ -383,7 +383,10 @@ class Board:
                     "parents": ([{"id": start, "via": "start frame", "name": ""}] if start else []) +
                                ([{"id": meta["end_id"], "via": "end frame", "name": ""}] if meta.get("end_id") else
                                 [{"id": self.by_path.get(str(sh.end_image[1].resolve())), "via": "end frame", "name": ""}]
-                                if sh and sh.end_image and sh.end_image[0] == "file" and sh.end_image[1].exists() else [])}
+                                if sh and sh.end_image and sh.end_image[0] == "file" and sh.end_image[1].exists() else []) +
+                               self.sheet_parent(meta, sh) +
+                               ([{"id": meta["cont_id"], "via": "continues", "name": ""}] if meta.get("cont_id") else
+                                [{"id": "c" + sh.cont[1].hash, "via": "continues", "name": ""}] if sh and sh.cont else [])}
             for child, parent, label in self.state["edges"]:
                 if child in nodes:
                     nodes[child]["parents"].append({"id": parent, "via": label, "name": ""})
@@ -427,6 +430,16 @@ class Board:
                 return None
         return None
 
+    def sheet_parent(self, meta, sh):
+        p = None
+        if meta.get("ref_sheet"):
+            p = Path(meta["ref_sheet"])
+            p = p if p.is_absolute() else self.root / p
+        elif sh and sh.ref_sheet and sh.ref_sheet[0] == "file":
+            p = sh.ref_sheet[1]
+        nid = self.by_path.get(str(p.resolve())) if p and p.exists() else None
+        return [{"id": nid, "via": "character sheet", "name": ""}] if nid else []
+
     # ---- shots
     def shots_state(self):
         pr = self.project
@@ -463,7 +476,12 @@ class Board:
                 "scene": "" if s.reuse else self.project.text(s, "scene"),
                 "prompt": "" if s.reuse else pr.text(s, "prompt"),
                 "workflow": s.wf.name if s.wf else "reuse",
-                "image": img, "end": end, "clip": clip, "problem": s.problem,
+                "image": img, "endframe": end, "clip": clip, "problem": s.problem,
+                "sheet": ({"rel": self.rel(s.ref_sheet[1]), "exists": s.ref_sheet[1].exists(),
+                           "id": self.by_path.get(str(s.ref_sheet[1].resolve()))}
+                          if s.ref_sheet and s.ref_sheet[0] == "file" else
+                          {"text": str(s.f.get("ref_sheet"))} if s.ref_sheet else None),
+                "continues": s.cont[0].id if s.cont else None,
                 "assignable": img["kind"] == "file", "ready": self.readiness(s),
                 "first": s.index == 0, **self.fields_of(s)})
         return out
@@ -566,6 +584,8 @@ class Board:
     def assign(self, shot_id, nid, role="start"):
         if role == "end":
             return self.assign_end(shot_id, nid)
+        if role in ("sheet", "sheet_all"):
+            return self.assign_sheet(shot_id, nid, role == "sheet_all")
         with self.lock:
             pr = self.project
             if not pr or shot_id not in pr.by_id:
@@ -1133,6 +1153,42 @@ class Board:
             return None
         tmp.replace(dst)
         return dst
+
+    def assign_sheet(self, shot_id, nid, everywhere):
+        """Use an image as character sheet (ref_sheet:) for one shot, or for all (defaults:)."""
+        pr = self.project
+        if not pr or (not everywhere and shot_id not in pr.by_id):
+            raise ValueError(f"no shot {shot_id}")
+        n = self.nodes.get(nid)
+        if not n or n["type"] != "image":
+            raise ValueError("pick an image")
+        src = Path(n["paths"][0]["path"])
+        if src.resolve().is_relative_to(self.root.resolve()):
+            rel = os.path.relpath(src.resolve(), self.root.resolve())
+        else:                    # keep a copy next to the stills, so the project has it
+            ext = src.suffix.lower() if src.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else ".png"
+            rel = f"stills/sheet_{nid[1:9]}{ext}"
+            dest = self.root / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if not dest.exists():
+                if src.suffix.lower() == ext:
+                    shutil.copyfile(src, dest)
+                else:
+                    cg.run(["ffmpeg", "-y", "-v", "error", "-i", src, dest], "ffmpeg")
+                    with self.lock:
+                        self.state["edges"].append(["i" + self.file_record(dest)["sha"], nid, "converted"])
+                        self.save_state()
+
+        def change(doc):
+            if everywhere:
+                if doc.get("defaults") is None:
+                    doc["defaults"] = {}
+                doc["defaults"]["ref_sheet"] = rel
+            else:
+                self.find(doc, pr.by_id[shot_id].base)[1]["ref_sheet"] = rel
+        self.edit(self.yaml_version(), change)
+        self.scan(force=True)
+        return f"{rel} is now the character sheet for " + ("every shot" if everywhere else pr.by_id[shot_id].base)
 
     def assign_end(self, shot_id, nid):
         """Make an image the shot's last frame (first-to-last frame)."""

@@ -142,6 +142,13 @@ def _generate(pid, api, cid=None, extra=None):
     frames = node_val(api, "EmptyLatentVideo", "length")
     fps = node_val(api, "CreateVideo", "fps") or 24
     img = node_val(api, "LoadImage", "image")
+    prev = node_val(api, "LoadLatent", "latent")
+    if prev and not img:      # a continued clip: the mock's latents just name the picture they came from
+        img = json.loads((INP / prev).read_text())["image"]
+    for n in api.values():    # graph must be whole after nodes were left out
+        for v in n["inputs"].values():
+            if isinstance(v, list) and len(v) == 2 and isinstance(v[1], int):
+                assert str(v[0]) in api, f"dangling link to {v[0]}"
     aud = node_val(api, "LoadAudio", "audio")
     prompt = node_val(api, "CLIPTextEncode", "text")
     prefix = node_val(api, "SaveVideo", "filename_prefix")
@@ -166,7 +173,10 @@ def _generate(pid, api, cid=None, extra=None):
     with open(LOG, "a") as f:
         f.write(json.dumps({"pid": pid, "frames": frames, "fps": fps, "image": img, "audio": aud,
                             "loads": {n["_meta"]["title"]: n["inputs"]["image"] for n in api.values() if n["class_type"] == "LoadImage"},
-                            "audio_dur": adur, "prompt": prompt,
+                            "audio_dur": adur, "prompt": prompt, "prev": prev,
+                            "nodes": sorted(api), "sampler": api.get("6", {}).get("inputs"),
+                            "cut": node_val(api, "LatentCut", "index"), "cut_n": node_val(api, "LatentCut", "amount"),
+                            "at": node_val(api, "LTXVAddLatentGuide", "latent_idx"),
                             "seed": node_val(api, "KSampler", "seed")}) + "\n")
     if r.returncode:
         HISTORY[pid] = {"status": {"status_str": "error", "completed": False, "messages": [
@@ -174,9 +184,14 @@ def _generate(pid, api, cid=None, extra=None):
                                  "exception_message": r.stderr[-300:]}]]}, "outputs": {}}
         return
     save_id = next(k for k, n in api.items() if n["class_type"] == "SaveVideo")
+    outputs = {save_id: {"images": [{"filename": name, "subfolder": sub, "type": "output"}], "animated": [True]}}
+    for k, n in api.items():
+        if n["class_type"] == "SaveLatent":
+            lname = f"{Path(prefix).name}_00001_.latent"
+            (OUT / sub / lname).write_text(json.dumps({"image": img}))
+            outputs[k] = {"latents": [{"filename": lname, "subfolder": sub, "type": "output"}]}
     HISTORY[pid] = {"status": {"status_str": "success", "completed": True, "messages": []},
-                    "outputs": {save_id: {"images": [{"filename": name, "subfolder": sub, "type": "output"}],
-                                          "animated": [True]}}}
+                    "outputs": outputs}
 
 
 class H(BaseHTTPRequestHandler):

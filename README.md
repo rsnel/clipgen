@@ -58,7 +58,30 @@ board's timeline then does the rest:
    form, e.g. `@next.image` to end exactly on the next shot's start frame. Shots with an end
    frame use the workflow's `end_file:` variant (`ltx23_ia2v_halfres_f2lf_api.json`, which adds
    an LTXVAddGuide on the last frame and crops it off again after sampling; its strength is
-   `IN_END_STRENGTH`, 1.0, settable per shot with `set: {IN_END_STRENGTH: 0.8}`).
+   `IN_END_STRENGTH`, 1.0, settable per shot with `set: {IN_END_STRENGTH: 0.8}`). The combined
+   workflow `ltx23_ia2v_halfres_plus_api.json` does end frames by itself, without `end_file:`.
+7. **Character sheet (keeps Claudia consistent):** pick a sheet image (her face from a few
+   angles, outfit, props, on a plain background) and choose *Use as character sheet* (one shot)
+   or *… for all shots* (writes `ref_sheet:` under `defaults:`). The sheet goes to LTX-2.3 through
+   Lightricks' **Ingredients IC-LoRA**, wired like ComfyUI's "LTX-2.3 IC-LoRA: Reference Sheet
+   Control" template: the sheet is repeated as a still video, fitted to the frame and added as
+   an IC-LoRA guide (LTXVAddGuide with the LoRA's own parameters) next to the start frame.
+   Download `ltx-2.3-22b-ic-lora-ingredients-0.9.safetensors` from Lightricks on Hugging Face
+   (accept the licence there first) into `models/loras`. `ref_sheet: none` switches it off for
+   a shot. Strengths: `set: {IN_REF_STRENGTH: 0.8}` (guide) and `IN_REF_LORA` (LoRA). The guide
+   is as long as the clip, so sampling holds about twice as many video tokens: expect more
+   VRAM and time per shot.
+8. **Latent pass-on (continue:):** `continue: "@prev"` (or `"@v1"`) makes a shot carry on from
+   the last latent frames of that clip instead of starting from a still. Every clip's video
+   latent is kept next to it (`.clipgen/clips/*.latent`, from the workflow's `OUT_LATENT`
+   SaveLatent); the next shot loads it (LoadLatent), cuts out the last frames (LatentCut;
+   2 latent frames = 16 video frames, `continue_latents: 3` for more) and puts them just
+   *before* its frame 0 with LTXVAddLatentGuide, so motion, light and pose run on without
+   being decoded and re-encoded. Such a shot has no lead-in (its spare frames go at the end).
+   `continue: parts` only chains the parts of a long shot that clipgen splits (instead of
+   restarting each part from the previous part's last frame); put it under `defaults:` to do
+   that everywhere. Clips made before this version have no latent: render them again first.
+   All of these are core ComfyUI nodes, nothing extra to install.
 
 The command-line route below (tapper.html, `init`, editing YAML by hand) still works the same.
 
@@ -91,6 +114,7 @@ looked up there:
 
 | file | what | notes |
 |---|---|---|
+| `ltx23_ia2v_halfres_plus_api.json` | LTX-2.3 image+audio to video, all options | the half-res workflow below plus optional end frame (`end_image:`), character sheet (`ref_sheet:`, Ingredients IC-LoRA) and latent pass-on (`continue:`); the start frame is optional too. Parts whose input isn't given are left out (see *Optional parts*) |
 | `ltx23_ia2v_halfres_f2lf_api.json` | the same, with an end frame | for shots with `end_image:` (set as `end_file:`) |
 | `ltx23_ia2v_halfres_api.json` | LTX-2.3 image+audio to video | one stage at half of IN_WIDTH × IN_HEIGHT, no prompt enhancer, no audio track, *Unload All Models* (SeanScripts/ComfyUI-Unload-Model) before an untiled decode |
 | `qwen_image_2512_turbo_api.json` | Qwen-Image 2512 | 4-step Lightning LoRA on |
@@ -120,10 +144,22 @@ clipgen drives any ComfyUI workflow. It finds the nodes to change by their **tit
 | `IN_SEED`     | seed                                     | found by itself on `seed`/`noise_seed`    |
 | `IN_WIDTH`, `IN_HEIGHT` | generation size, if set in the workflow config | optional              |
 | `OUT_VIDEO`   | the Save Video node whose file to use    | if more than one node saves video         |
+| `IN_END_IMAGE` | the end frame (a Load Image node)       | for `end_image:`                          |
+| `IN_REF_SHEET` | the character sheet (a Load Image node) | for `ref_sheet:`                          |
+| `IN_PREV_LATENT=latent`, `IN_PREV_INDEX=index`, `IN_PREV_COUNT=amount`, `IN_PREV_AT=latent_idx` | the earlier clip's latent (LoadLatent), which latent frames to take (LatentCut) and where they go (LTXVAddLatentGuide) | for `continue:` |
+| `OUT_LATENT`  | a Save Latent node with the clip's video latent | so later shots can continue from it |
 | `IN_<ANYTHING>` | whatever you put under `set:`          | for example a second reference image      |
 
 If clipgen can't tell which input of a node to set, add it to the title as `IN_FRAMES=length`.
 For a node inside a subgraph, rename it inside the subgraph, or unpack the subgraph first.
+
+**Optional parts.** Add `NEEDS=<marker>` to the title of every node that only makes sense when
+that input is given, e.g. `End frame guide IN_END_STRENGTH=strength NEEDS=IN_END_IMAGE`. When a
+shot doesn't give it, clipgen takes those nodes out before queueing: guides (LTXVAddGuide,
+LTXVAddLatentGuide, LTXVCropGuides, LTXVImgToVideoInplace) and LoRA loaders are bypassed, so what
+goes in comes straight out; other nodes (loaders, resizers) are removed, and so is anything that
+only fed them. `check` lists these per marker. One workflow can so serve shots with and without
+a start frame, end frame, sheet or earlier clip.
 
 ## 4. Write the shot list
 
@@ -219,6 +255,9 @@ Each of these can be followed by `+0.25` or `-0.2`. The first shot always starts
 | `@prev` / `@next`             | the shot before / after this one                            |
 | `like: v1`                    | take every field of v1 that this shot doesn't set           |
 | `reuse: "@v1"`                | show v1's clip again (cut short, or held on its last frame) |
+| `continue: "@prev"`           | carry on from the last latent frames of the shot before (no start frame; earlier shots only) |
+| `continue: parts`             | only chain the parts of this shot that clipgen splits off   |
+| `ref_sheet: stills/sheet.png` | character sheet for the Ingredients IC-LoRA; `none` to switch off |
 | `{@v1.scene}` in any text     | v1's `scene` (any field: `prompt`, `lyrics`, your own fields) |
 
 Quote values that start with `@` in YAML. Shots may refer forwards as well as back; clipgen

@@ -223,8 +223,7 @@ vars:
 
 workflows:
   sing:                          # LTX-2.3 image+audio to video (comes with clipgen; or your own Export (API))
-    file: ltx23_ia2v_halfres_api.json
-    end_file: ltx23_ia2v_halfres_f2lf_api.json   # used for shots with end_image: (first-to-last frame)
+    file: ltx23_ia2v_halfres_plus_api.json   # also does end_image:, ref_sheet: and continue:
     fps: 24
     frames: 8n+1
     audio: vocals
@@ -238,6 +237,8 @@ images:                          # for making stills in the board (these come wi
 defaults:
   workflow: sing
   image: stills/{{id}}.png         # first frame; end_image: (per shot) gives a last frame too
+  # ref_sheet: stills/claudia_sheet.png   # character sheet for the Ingredients IC-LoRA (keeps her consistent)
+  # continue: parts                       # split shots carry on from the latent of the part before
   prompt: "{{identity}}. {{scene}} {{sung}} {{style}}"
   negative: blurry, distorted face, extra fingers, text, watermark
 
@@ -274,6 +275,14 @@ MARKER_KEYS = {
     "OUT_VIDEO": ["filename_prefix"],
 }
 MARK_TOKEN = re.compile(r"^((?:IN|OUT)_[A-Z0-9_]+)(?:=(\w+))?$")
+NEEDS_TOKEN = re.compile(r"^NEEDS=((?:IN)_[A-Z0-9_]+)$")
+# what a bypassed node passes on: output slot -> the input that goes through instead
+BYPASS = {"LTXVAddGuide": ["positive", "negative", "latent"],
+          "LTXVAddLatentGuide": ["positive", "negative", "latent"],
+          "LTXVCropGuides": ["positive", "negative", "latent"],
+          "LTXVImgToVideoInplace": ["latent"],
+          "LoraLoaderModelOnly": ["model"],
+          "LoraLoader": ["model", "clip"]}
 VIDEO_EXT = [".mp4", ".webm", ".mov", ".mkv", ".gif"]
 
 
@@ -319,6 +328,80 @@ def input_key(api, nid, marker, explicit):
                     f"its inputs are: {', '.join(lits) or '(none that are not links)'}")
 
 
+def find_needs(api):
+    """{marker: [node_id]} for nodes titled NEEDS=<marker>: left out when that input isn't given."""
+    found = {}
+    for nid, node in api.items():
+        for tok in re.split(r"[\s,|;]+", (node.get("_meta") or {}).get("title", "").strip()):
+            m = NEEDS_TOKEN.match(tok)
+            if m:
+                found.setdefault(m[1], []).append(nid)
+    return found
+
+
+def is_output(nid, node):
+    t = (node.get("_meta") or {}).get("title", "")
+    return bool(re.search(r"(^|\s)OUT_", t)) or node.get("class_type", "").startswith("Save") \
+        or node.get("class_type") == "VHS_VideoCombine"
+
+
+def leave_out(api, markers):
+    """Take the NEEDS=<marker> nodes of the markers not given out of the graph.
+
+    Guides and LoRA loaders are bypassed (what comes in goes straight through); other nodes
+    (loaders, resizers) are removed. Nodes left pointing at a removed node are removed as well,
+    as long as no output depends on them."""
+    needs = find_needs(api)
+    gone = [nid for m in markers for nid in needs.get(m, []) if nid in api]
+    if not gone:
+        return []
+    passes = {}
+    for nid in gone:
+        cls = api[nid].get("class_type")
+        if cls in BYPASS:
+            passes[nid] = [api[nid]["inputs"].get(k) for k in BYPASS[cls]]
+
+    def resolve(v):
+        seen = 0
+        while is_link(v) and str(v[0]) in passes and seen < 100:
+            p = passes[str(v[0])]
+            v = p[v[1]] if v[1] < len(p) else None
+            seen += 1
+        return v
+
+    for nid in gone:
+        api.pop(nid, None)
+    for n in api.values():
+        for k, v in list(n.get("inputs", {}).items()):
+            if is_link(v) and str(v[0]) in passes:
+                n["inputs"][k] = resolve(v)
+    # whatever still feeds an output must be complete
+    needed, stack = set(), [nid for nid, n in api.items() if is_output(nid, n)]
+    while stack:
+        nid = stack.pop()
+        if nid in needed or nid not in api:
+            continue
+        needed.add(nid)
+        stack += [str(v[0]) for v in api[nid].get("inputs", {}).values() if is_link(v)]
+    removed = list(gone)
+    changed = True
+    while changed:
+        changed = False
+        for nid in list(api):
+            bad = [k for k, v in api[nid].get("inputs", {}).items()
+                   if v is None or (is_link(v) and str(v[0]) not in api)]
+            if not bad:
+                continue
+            if nid in needed:
+                raise PlanError(f"node {nid} ({api[nid].get('class_type')}) needs input "
+                                f"'{bad[0]}', which comes from a node left out because "
+                                f"{', '.join(markers)} was not given")
+            api.pop(nid)
+            removed.append(nid)
+            changed = True
+    return removed
+
+
 def nodes_of(api, class_type):
     return [nid for nid, n in api.items() if n.get("class_type") == class_type]
 
@@ -341,9 +424,9 @@ class Workflow:
     missing: str = None
     end: "Workflow" = None          # variant with an end-frame guide (end_file:), for shots with end_image:
 
-    def frames(self, dur):
+    def frames(self, dur, lead_in=None):
         need = max(1, math.ceil(dur * self.fps - 1e-6))
-        total = need + self.lead_in
+        total = need + (self.lead_in if lead_in is None else lead_in)
         if self.step > 1:
             k = math.ceil(max(total - self.offset, 0) / self.step)
             total = self.offset + self.step * k
@@ -364,6 +447,10 @@ class Workflow:
                     for k in ("seed", "noise_seed")
                     if k in n.get("inputs", {}) and isinstance(n["inputs"][k], int)]
         return []
+
+    def optional(self, marker):
+        """True if the workflow can do without this input (its nodes are titled NEEDS=marker)."""
+        return marker in find_needs(self.api)
 
 
 BUILTIN_WORKFLOWS = Path(__file__).resolve().parent / "workflows"
@@ -438,6 +525,8 @@ class Shot:
     seed: int = 0
     image: tuple = None
     end_image: tuple = None
+    ref_sheet: tuple = None
+    cont: tuple = None              # (shot whose clip we continue, its generator, latent index, count)
     deps: set = field(default_factory=set)
     hash: str = None
     problem: str = None
@@ -601,6 +690,10 @@ class Project:
                 pf = dict(f)
                 if k > 0:
                     pf["image"] = f"@{sid}#{k}.last"
+                    if f.get("continue") not in (None, False, "", "no"):
+                        pf["continue"] = f"@{sid}#{k}"      # later parts carry on from the part before
+                elif str(f.get("continue")).strip() == "parts":
+                    pf.pop("continue")
                 shot = Shot(id=sid if n == 1 else f"{sid}#{k + 1}", base=sid, part=k + 1,
                             nparts=n, index=len(self.shots), start=a + (b - a) * k / n,
                             end=a + (b - a) * (k + 1) / n, f=pf, wf=wf)
@@ -653,25 +746,63 @@ class Project:
     def gen_source(self, shot):
         return self.by_id[shot.reuse] if shot.reuse else shot
 
+    def setup_continue(self, shot):
+        """continue: @shot - start from the latent of that clip's last frames instead of an image."""
+        v = shot.f.get("continue")
+        if v in (None, False, "", "no", "parts"):
+            return
+        wf = shot.wf
+        if not wf.targets("IN_PREV_LATENT"):
+            shot.problem = shot.problem or (f"continue: workflow {wf.name} can't continue a clip "
+                                            f"(no node titled IN_PREV_LATENT)")
+            return
+        name = "prev" if v is True or str(v).strip() in ("yes", "true", "@prev") else str(v).strip()
+        m = re.match(r"^@?([A-Za-z0-9_#-]+)$", name)
+        if not m:
+            raise PlanError(f"{shot.id}: continue: {v!r} - write continue: \"@prev\" or \"@shotid\"")
+        t = self.lookup(m[1], shot, "last")
+        if t.index >= shot.index:
+            raise PlanError(f"{shot.id}: continue: can only carry on from an earlier shot, not {t.id}")
+        g, last = self.ref_frame(("ref", t.id, ("last", 0)))
+        if g.reuse or not g.wf:
+            raise PlanError(f"{shot.id}: continue: {t.id} has no clip of its own")
+        # latent frame 0 is the first video frame alone; latent frame k holds frames 8k-7 .. 8k
+        tscale = 8
+        lend = -(-last // tscale)
+        count = min(int(shot.f.get("continue_latents") or 2), lend)
+        if count < 1:
+            shot.problem = shot.problem or f"continue: {t.id} is too short to continue from"
+            return
+        shot.cont = (t, g, lend - count + 1, count)
+        shot.deps.add(g.id)
+
     def setup_gen(self, shot):
         wf = shot.wf
         if wf.missing:
             shot.problem = f"workflow {wf.name}: {wf.missing}"
-        shot.need, shot.total = wf.frames(shot.dur)
-        shot.lead = shot.total - shot.need if wf.step > 1 else wf.lead_in
-        # extra frames the frame rule forces on us go to the front, as lead-in
+        self.setup_continue(shot)
+        if shot.cont:
+            # carry straight on: no lead-in, extra frames the frame rule asks for go at the end
+            shot.need, shot.total = wf.frames(shot.dur, lead_in=0)
+            shot.lead = 0
+        else:
+            shot.need, shot.total = wf.frames(shot.dur)
+            shot.lead = shot.total - shot.need if wf.step > 1 else wf.lead_in
+            # extra frames the frame rule forces on us go to the front, as lead-in
         seed = shot.f.get("seed")
         if seed is None:
             seed = int(hashlib.sha1(shot.base.encode()).hexdigest()[:8], 16) % 1_000_000_000
         shot.seed = int(seed) + shot.part - 1
-        shot.image = self.image_spec(shot, shot.f.get("image"))
-        if not shot.image and wf.targets("IN_IMAGE"):
+        shot.image = None if shot.cont else self.image_spec(shot, shot.f.get("image"))
+        if not shot.image and not shot.cont and wf.targets("IN_IMAGE") and not wf.optional("IN_IMAGE"):
             shot.problem = f"workflow {wf.name} needs a start image (image:)"
         if shot.image and shot.image[0] == "ref":
             shot.deps.add(self.gen_source(self.by_id[shot.image[1]]).id)
         if shot.f.get("end_image") and shot.part == shot.nparts:
             # first-to-last frame: the last part of the shot ends on this image
-            if not wf.end:
+            if not wf.end and wf.targets("IN_END_IMAGE"):
+                pass                    # the workflow does end frames itself
+            elif not wf.end:
                 shot.problem = shot.problem or (f"workflow {wf.name} has no end-frame variant "
                                                 f"(add end_file: to it in the shot list)")
             else:
@@ -681,6 +812,13 @@ class Project:
             shot.end_image = self.image_spec(shot, shot.f.get("end_image"))
             if shot.end_image and shot.end_image[0] == "ref":
                 shot.deps.add(self.gen_source(self.by_id[shot.end_image[1]]).id)
+        if shot.f.get("ref_sheet") and str(shot.f["ref_sheet"]).strip().lower() not in ("none", "no", "off"):
+            shot.ref_sheet = self.image_spec(shot, shot.f.get("ref_sheet"))
+            if shot.ref_sheet and shot.ref_sheet[0] == "ref":
+                shot.deps.add(self.gen_source(self.by_id[shot.ref_sheet[1]]).id)
+            if not wf.targets("IN_REF_SHEET"):
+                shot.problem = shot.problem or (f"ref_sheet: workflow {wf.name} takes no reference "
+                                                f"sheet (no node titled IN_REF_SHEET)")
         for k, v in self.sets(shot).items():
             if isinstance(v, tuple) and v[0] == "ref":
                 shot.deps.add(self.gen_source(self.by_id[v[1]]).id)
@@ -713,7 +851,7 @@ class Project:
         if name in ("start", "end", "duration"):
             return f"{getattr(shot, 'dur' if name == 'duration' else name):.2f}"
         if name in shot.f and isinstance(shot.f[name], (str, int, float)) \
-                and name not in ("image", "end_image", "reuse", "like", "at"):
+                and name not in ("image", "end_image", "ref_sheet", "continue", "reuse", "like", "at"):
             return self.expand(str(shot.f[name]), shot, stack)
         if name in self.vars:
             return self.expand(self.vars[name], shot, stack)
@@ -860,6 +998,13 @@ class Project:
         d["image"] = self.input_id(shot, shot.image)
         if shot.end_image:
             d["end"] = self.input_id(shot, shot.end_image)
+        if shot.ref_sheet:
+            d["ref"] = self.input_id(shot, shot.ref_sheet)
+        if shot.cont:
+            t, g, idx, n = shot.cont
+            if g.problem:
+                shot.problem = shot.problem or f"continues {t.id}, which has: {g.problem}"
+            d["cont"] = [g.hash, idx, n]
         d["sets"] = {k: self.input_id(shot, v) if isinstance(v, tuple) else v
                      for k, v in self.sets(shot).items()}
         if shot.f["audio"] != "none":
@@ -883,6 +1028,9 @@ class Project:
     def clip_path(self, shot):
         g = self.gen_source(shot)
         return self.work / "clips" / f"{safe(g.id)}_{g.hash}.mp4"
+
+    def latent_path(self, shot):
+        return self.clip_path(shot).with_suffix(".latent")
 
     def have(self, shot):
         return self.clip_path(shot).exists()
@@ -1317,6 +1465,19 @@ def patch(pr, shot, comfy, dry=False):
         values["IN_IMAGE"] = upload(materialize(pr, shot.image, shot) if not dry else Path("x.png"), "img")
     if shot.end_image:
         values["IN_END_IMAGE"] = upload(materialize(pr, shot.end_image, shot) if not dry else Path("x.png"), "end")
+    if shot.ref_sheet:
+        values["IN_REF_SHEET"] = upload(materialize(pr, shot.ref_sheet, shot) if not dry else Path("x.png"), "sheet")
+    if shot.cont:
+        t, g, idx, n = shot.cont
+        lat = pr.latent_path(g)
+        if not dry and not lat.exists():
+            raise PlanError(f"{shot.id}: continues {t.id}, but there is no latent of that clip "
+                            f"(it was made before latents were kept, or by a workflow without "
+                            f"OUT_LATENT): render {g.id} again")
+        values["IN_PREV_LATENT"] = upload(lat, "prev") if not dry else f"{tag}_prev.latent"
+        values["IN_PREV_INDEX"] = idx
+        values["IN_PREV_COUNT"] = n
+        values["IN_PREV_AT"] = -n
     if shot.f["audio"] != "none":
         src = pr.vocals if shot.f["audio"] == "vocals" else pr.song
         if dry:
@@ -1354,6 +1515,9 @@ def patch(pr, shot, comfy, dry=False):
         for nid, key in targets:
             api[nid]["inputs"][key] = val
             applied.append((marker, nid, key, val))
+    skip = [m for m in find_needs(api) if m not in values]
+    for nid in leave_out(api, skip):
+        applied.append(("(left out)", nid, "-", ", ".join(skip)))
     out_nodes = [nid for nid, _ in find_markers(api).get("OUT_VIDEO", [])]
     for nid in out_nodes or list(api):
         if "filename_prefix" in api[nid].get("inputs", {}) and not is_link(api[nid]["inputs"]["filename_prefix"]):
@@ -1394,6 +1558,14 @@ def end_meta(pr, s):
     return {"end_image": f"{g.id} frame {idx}", "end_id": "i" + sha_file(fp)[:16] if fp.exists() else "c" + g.hash}
 
 
+def spec_name(pr, spec):
+    if spec[0] == "file":
+        p = spec[1]
+        return str(p.relative_to(pr.root)) if p.is_relative_to(pr.root) else str(p)
+    g, idx = pr.ref_frame(spec)
+    return f"{g.id} frame {idx}"
+
+
 def clip_meta(pr, s):
     """What a clip was made from; stored next to it so older takes stay explainable."""
     image, start_id = None, None
@@ -1411,6 +1583,8 @@ def clip_meta(pr, s):
             "workflow": s.wf.name, "frames": s.total, "lead": s.lead, "need": s.need,
             "fps": s.wf.fps, "start": s.start, "end": s.end, "image": image, "start_id": start_id,
             **end_meta(pr, s),
+            **({"ref_sheet": spec_name(pr, s.ref_sheet)} if s.ref_sheet else {}),
+            **({"continues": s.cont[0].id, "cont_id": "c" + s.cont[1].hash} if s.cont else {}),
             "entry": json.loads(json.dumps(pr.raw.get(s.base, {}), default=str))}
 
 
@@ -1422,6 +1596,9 @@ def collect(pr, comfy, entry, outputs):
     dst = Path(entry["clip"])
     dst.parent.mkdir(parents=True, exist_ok=True)
     comfy.download(info, dst).rename(dst)
+    lat = next((x for o in outputs.values() for x in (o.get("latents") or [])), None)
+    if lat:              # the clip's latent, for shots that continue from it (continue:)
+        comfy.download(lat, dst.with_suffix(".latent")).rename(dst.with_suffix(".latent"))
     meta = dict(entry.get("meta") or {})
     meta.update({"created": time.time(), "prompt_id": entry["prompt_id"], "frames_got": count_frames(dst)})
     luma = mean_luma(dst)
@@ -1658,12 +1835,16 @@ def show_plan(pr, verbose=False):
             print(f"{'':<12}  ! {s.problem}")
         if verbose and not s.reuse:
             img = s.image
-            src = "none" if not img else (str(img[1].name) if img[0] == "file" else
+            src = "none (carries on from the clip before)" if s.cont else "none" if not img else (str(img[1].name) if img[0] == "file" else
                                          f"{img[1]} frame {pr.ref_frame(img)[1]}")
             print(f"{'':<12}  image:  {src}")
             if s.end_image:
                 e = s.end_image
                 print(f"{'':<12}  ends on: {e[1].name if e[0] == 'file' else f'{e[1]} frame {pr.ref_frame(e)[1]}'}")
+            if s.ref_sheet:
+                print(f"{'':<12}  sheet:  {spec_name(pr, s.ref_sheet)}")
+            if s.cont:
+                print(f"{'':<12}  continues {s.cont[0].id} (its latent frames {s.cont[2]}..{s.cont[2] + s.cont[3] - 1})")
             print(f"{'':<12}  prompt: {pr.text(s, 'prompt')}")
             if s.deps:
                 print(f"{'':<12}  after:  {', '.join(sorted(s.deps))}")
@@ -1692,6 +1873,8 @@ def check_workflow(path):
             print(f"  {marker:<12} {desc}{auto}")
         else:
             print(f"  {marker:<12} -")
+    for m, ids in sorted(find_needs(wf.api).items()):
+        print(f"  optional     without {m} these are left out: {', '.join(ids)}")
     outs = find_markers(wf.api).get("OUT_VIDEO")
     savers = [nid for nid, n in wf.api.items() if "filename_prefix" in n.get("inputs", {})]
     print(f"  {'OUT_VIDEO':<12} " + (", ".join(f"node {nid}" for nid, _ in outs) if outs else

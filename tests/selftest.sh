@@ -54,3 +54,74 @@ F=$(ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_
 ON=$(ffmpeg -i "$OUT" -af "highpass=f=400,silencedetect=n=-30dB:d=0.1" -f null - 2>&1 | grep -o 'silence_end: [0-9.]*' | cut -d' ' -f2 | head -6 | tr '\n' ' ')
 echo "frames: $F (want 720); vocal onsets: $ON(want 3 6 8.2 14 17.2 24)"
 [ "$F" = 720 ] && echo PASS || { echo FAIL; exit 1; }
+
+# ---- optional inputs (NEEDS=), character sheet and latent pass-on (continue:)
+mkdir -p plus && cd plus && mkdir -p workflows && cp ../vocals.wav ../song.wav ../lyrics.lrc . && cp -r ../stills .
+python3 - <<'PY'
+import json
+n = lambda c, i, t: {"class_type": c, "inputs": i, "_meta": {"title": t}}
+w = {"2": n("LoadAudio", {"audio": "x.wav"}, "IN_AUDIO"),
+     "3": n("CLIPTextEncode", {"text": "", "clip": ["8", 0]}, "IN_PROMPT"),
+     "5": n("EmptyLatentVideo", {"width": 768, "height": 432, "length": 97}, "IN_FRAMES IN_WIDTH IN_HEIGHT"),
+     "8": n("Loader", {"ckpt": "x"}, "Load"),
+     "1": n("LoadImage", {"image": "x.png"}, "IN_IMAGE NEEDS=IN_IMAGE"),
+     "10": n("LTXVImgToVideoInplace", {"latent": ["5", 0], "image": ["1", 0], "vae": ["8", 2]}, "Start NEEDS=IN_IMAGE"),
+     "11": n("LoadImage", {"image": "end.png"}, "IN_END_IMAGE NEEDS=IN_END_IMAGE"),
+     "12": n("LTXVAddGuide", {"positive": ["3", 0], "negative": ["3", 0], "latent": ["10", 0], "image": ["11", 0]}, "End NEEDS=IN_END_IMAGE"),
+     "13": n("LoadImage", {"image": "sheet.png"}, "IN_REF_SHEET NEEDS=IN_REF_SHEET"),
+     "14": n("LoraLoaderModelOnly", {"model": ["8", 0], "lora_name": "ingredients"}, "LoRA NEEDS=IN_REF_SHEET"),
+     "20": n("GetICLoRAParameters", {"iclora_model": ["14", 0]}, "NEEDS=IN_REF_SHEET"),
+     "15": n("LTXVAddGuide", {"positive": ["12", 0], "negative": ["12", 1], "latent": ["12", 2], "image": ["13", 0],
+                              "iclora_parameters": ["20", 0]}, "Sheet NEEDS=IN_REF_SHEET"),
+     "16": n("LoadLatent", {"latent": "prev.latent"}, "IN_PREV_LATENT=latent NEEDS=IN_PREV_LATENT"),
+     "17": n("LatentCut", {"samples": ["16", 0], "dim": "t", "index": -2, "amount": 2}, "IN_PREV_INDEX=index IN_PREV_COUNT=amount NEEDS=IN_PREV_LATENT"),
+     "18": n("LTXVAddLatentGuide", {"positive": ["15", 0], "negative": ["15", 1], "latent": ["15", 2], "guiding_latent": ["17", 0],
+                                    "latent_idx": -2}, "IN_PREV_AT=latent_idx NEEDS=IN_PREV_LATENT"),
+     "6": n("KSampler", {"seed": 1, "model": ["14", 0], "positive": ["18", 0], "latent_image": ["18", 2]}, "KSampler"),
+     "7": n("CreateVideo", {"fps": 24, "images": ["6", 0]}, "IN_FPS"),
+     "9": n("SaveVideo", {"filename_prefix": "video/x", "video": ["7", 0]}, "OUT_VIDEO"),
+     "19": n("SaveLatent", {"samples": ["6", 0], "filename_prefix": "latents/x"}, "OUT_LATENT")}
+json.dump(w, open("workflows/plus.json", "w"))
+PY
+cat > shots.yaml <<'Y'
+song: song.wav
+vocals: vocals.wav
+lyrics: lyrics.lrc
+output: {width: 1280, height: 720, fps: 24, dir: out}
+comfy: {url: "http://127.0.0.1:8199"}
+workflows:
+  sing: {file: workflows/plus.json, fps: 24, frames: 8n+1, audio: vocals, lead_in: 2, max_seconds: 4}
+defaults: {workflow: sing, prompt: "{scene} {sung}", ref_sheet: stills/still3.png}
+shots:
+  - {id: a, image: stills/still1.png, scene: One.}
+  - {id: b, at: 3.5, continue: "@prev", scene: Two.}
+  - {id: c, at: 6, image: stills/still2.png, continue: parts, end_image: stills/still1.png, scene: Three.}
+  - {id: d, at: 14, image: stills/still2.png, ref_sheet: "", scene: Four.}
+Y
+: > ../mock/log.jsonl 2>/dev/null || true
+$CG plan -v shots.yaml | grep -E 'continues|sheet|image:' | head -12
+$CG render shots.yaml | tr '\r' '\n' | grep -E '^\[|Wrote|FAILED'
+python3 - "$T/mock/log.jsonl" <<'PY'
+import json, sys
+runs = [json.loads(l) for l in open(sys.argv[1]) if '"frames"' in l]
+by = {r["prompt"].split()[0]: r for r in runs if r.get("prompt")}
+ok = True
+def check(cond, what):
+    global ok
+    print(("ok   " if cond else "FAIL ") + what); ok &= bool(cond)
+a = [r for r in runs if (r["prompt"] or "").startswith("One")][0]
+b = [r for r in runs if (r["prompt"] or "").startswith("Two")][0]
+c = [r for r in runs if (r["prompt"] or "").startswith("Three")]
+d = [r for r in runs if (r["prompt"] or "").startswith("Four")][0]
+check(a["loads"].get("IN_IMAGE NEEDS=IN_IMAGE") and a["loads"].get("IN_REF_SHEET NEEDS=IN_REF_SHEET") and not a["prev"],
+      "a: start image + sheet, nothing to continue")
+check("16" not in a["nodes"] and a["sampler"]["positive"] == ["15", 0], "a: continue + end guides bypassed, sampler fed by the sheet guide")
+check(b["prev"] and "IN_IMAGE NEEDS=IN_IMAGE" not in b["loads"] and b["at"] == -b["cut_n"] and b["cut"] >= 1,
+      f"b: continues a's latent (index {b['cut']}, {b['cut_n']} frames at {b['at']}), no start image")
+check(b["sampler"]["latent_image"] == ["18", 2] and "10" not in b["nodes"], "b: start-frame node bypassed")
+check(len(c) == 2 and not c[0]["prev"] and c[1]["prev"] and "IN_END_IMAGE NEEDS=IN_END_IMAGE" in c[1]["loads"]
+      and "IN_END_IMAGE NEEDS=IN_END_IMAGE" not in c[0]["loads"], "c: part 2 continues part 1 and ends on the end image")
+check("14" not in d["nodes"] and d["sampler"]["model"] == ["8", 0], "d: no sheet, IC-LoRA bypassed")
+print("PLUS PASS" if ok else "PLUS FAIL"); sys.exit(0 if ok else 1)
+PY
+ls .clipgen/clips/*.latent | wc -l | sed 's/^/latents kept: /'
