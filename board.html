@@ -96,6 +96,7 @@ button.danger { border-color:#7a4a3a; }
 .card.queued .pic::after { content:"queued"; color:var(--dim); }
 .chip { padding:1px 6px; font-size:11px; font-family:monospace; margin:1px 0; }
 .var { margin:6px 0 10px; } #proj .var input.vname { width:auto; } .var textarea { width:100%; box-sizing:border-box; margin-top:4px; }
+.ln.rej { opacity:.35; } .ln.rej span::after { content:" · rejected"; }
 .card.drop { border-color:var(--blue); box-shadow:0 0 0 2px var(--blue); }
 .card .pic { position:relative; height:96px; background:#0e1012 center/cover no-repeat; }
 .card .pic .ref { position:absolute; inset:0; display:grid; place-items:center; color:var(--dim); font-size:12px; text-align:center; padding:6px; }
@@ -228,7 +229,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const fmt = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
 let S = null, N = {}, SH = {}, sel = null, selShot = null, filter = "all", query = "", busy = false;
 
-const FILTERS = [["all","All"],["gen","Generated"],["input","Inputs"],["still","Stills"],["clip","Clips"],["star","★ Starred"],["fam","Family of selected"]];
+const FILTERS = [["all","All"],["gen","Generated"],["input","Inputs"],["still","Stills"],["clip","Clips"],["star","★ Starred"],["fam","Family of selected"],["rejected","Rejected"]];
 $("filters").innerHTML = FILTERS.map(([k, l]) => `<button data-f="${k}">${l}</button>`).join("") + `<span id="count"></span>`;
 $("filters").onclick = e => { const b = e.target.closest("button"); if (b) { filter = b.dataset.f; drawGallery(); } };
 $("search").oninput = e => { query = e.target.value.toLowerCase(); drawGallery(); };
@@ -324,6 +325,7 @@ function drawGallery() {
   const fam = sel && sel.id ? family(sel.id) : null;
   const list = S.nodes.filter(n => {
     const k = kindOf(n);
+    if ((filter === "rejected") !== !!S.board.rejected[n.id]) return false;
     if (filter === "gen" && !(n.meta && n.type === "image")) return false;
     if (filter === "input" && k !== "input") return false;
     if (filter === "still" && k !== "still") return false;
@@ -350,6 +352,20 @@ function drawGallery() {
 }
 $("gallery").onclick = e => { const t = e.target.closest(".tile"); if (t && !unsaved()) { sel = { id: t.dataset.id }; drawGallery(); drawInsp(); } };
 $("gallery").addEventListener("dragstart", e => { const t = e.target.closest(".tile"); if (t) e.dataTransfer.setData("text/plain", t.dataset.id); });
+
+// reject: hide for good, and go on to the next image in the gallery
+async function rejectImage(id) {
+  const tiles = [...document.querySelectorAll("#gallery .tile")].map(t => t.dataset.id);
+  const i = tiles.indexOf(id), next = tiles[i + 1] || tiles[i - 1];
+  const d = await post("/api/reject", { id, on: true });
+  if (!d.error) { sel = next && next !== id ? { id: next } : null; drawGallery(); drawInsp(); }
+}
+document.addEventListener("keydown", e => {
+  if (e.key !== "x" && e.key !== "X" || e.ctrlKey || e.metaKey || e.altKey) return;   // the timeline uses R
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+  if (sel && sel.id && N[sel.id] && N[sel.id].type === "image" && !S.board.rejected[sel.id]) { e.preventDefault(); e.stopPropagation(); rejectImage(sel.id); }
+}, true);
 
 // ---------- inspector
 function shotSelect(id) {
@@ -383,7 +399,9 @@ function drawInsp() {
     <div class="sub">${n.paths.map(p => esc(p.rel)).join("<br>")}</div>
     ${media}
     <div class="row">
-      <button id="star">${S.board.stars[n.id] ? "★ Starred" : "☆ Star"}</button>
+      ${S.board.rejected[n.id] ? `<button id="unreject">Take back</button><span class="hint">Rejected</span>`
+        : `<button id="star">${S.board.stars[n.id] ? "★ Starred" : "☆ Star"}</button>`}
+      ${n.type === "image" && !S.board.rejected[n.id] ? `<button id="reject" class="danger" title="Never show this image again (X)">✕ Reject</button>` : ""}
       ${n.type === "image" ? `<button id="editImg">Edit this image</button>` : ""}
       ${n.type === "image" ? shotSelect() : ""}
     </div>
@@ -412,7 +430,9 @@ function drawInsp() {
     <div class="hint">Copies the image to stills/<i>name</i>.${esc(fileName(n).split(".").pop())}, so the shot list can use it by a clear name (references, sheets).</div>` : ""}
     <h3>Note</h3>
     <textarea id="note" placeholder="Why you like it, what to fix…">${esc(S.board.notes[n.id] || "")}</textarea>`;
-  $("star").onclick = () => post("/api/star", { id: n.id, on: !S.board.stars[n.id] });
+  if ($("star")) $("star").onclick = () => post("/api/star", { id: n.id, on: !S.board.stars[n.id] });
+  if ($("reject")) $("reject").onclick = () => rejectImage(n.id);
+  if ($("unreject")) $("unreject").onclick = () => post("/api/reject", { id: n.id, on: false });
   if ($("editImg")) $("editImg").onclick = () => openImageForm({ mode: "edit", refs: [n.id, IF.refs[1], IF.refs[2]] });
   if ($("saveAs")) $("saveAs").onsubmit = e => {
     e.preventDefault();
@@ -475,7 +495,7 @@ function drawShot(s) {
     <h3>Candidates</h3>
     ${cands.length ? `<div class="cands">${cands.map(id => `
       <div class="cand ${s.image.id === id ? "cur" : ""}"><img src="/thumb/${esc(id)}" data-go="${esc(id)}" alt="" title="${esc(N[id] ? N[id].paths[0].rel : "gone")}">
-        <div>${s.assignable ? `<button data-use="${esc(id)}" ${s.image.id === id ? "disabled" : ""} title="Use as start frame">${s.image.id === id ? "Start ✓" : "Start"}</button>` : ""}<button data-useend="${esc(id)}" ${s.endframe && s.endframe.id === id ? "disabled" : ""} title="Use as end frame">${s.endframe && s.endframe.id === id ? "End ✓" : "End"}</button><button data-drop="${esc(id)}" title="Remove from candidates">✕</button></div></div>`).join("")}</div>`
+        <div>${s.assignable ? `<button data-use="${esc(id)}" ${s.image.id === id ? "disabled" : ""} title="Use as start frame">${s.image.id === id ? "Start ✓" : "Start"}</button>` : ""}<button data-useend="${esc(id)}" ${s.endframe && s.endframe.id === id ? "disabled" : ""} title="Use as end frame">${s.endframe && s.endframe.id === id ? "End ✓" : "End"}</button><button data-drop="${esc(id)}" title="Remove from candidates">✕</button><button data-reject="${esc(id)}" class="danger" title="Reject: never show this image again">⊘</button></div></div>`).join("")}</div>`
       : `<p class="hint">Drag images from the gallery onto this shot in the strip to collect candidates.</p>`}
     ${!s.assignable && s.image.kind !== "file" ? `<p class="hint">This shot's start frame is ${esc(s.image.text)}. To give it a still of its own, set image: in the shot list.</p>` : ""}`;
   pollJobs();
@@ -541,7 +561,7 @@ function imageJobPanel() {
   const j = IF.job ? J.find(x => x.id === IF.job) : [...J].reverse().find(x => x.kind === "image");
   if (!j) { el.innerHTML = ""; return; }
   const running = ["running", "cancelling"].includes(j.state);
-  const res = (j.result_ids || []).filter(id => N[id]);
+  const res = (j.result_ids || []).filter(id => N[id] && !S.board.rejected[id]);
   const html = `<div class="jobbox"><span class="st-${j.state}">${esc(j.state)}</span>${j.t0 ? " · " + dur((j.t1 || Date.now() / 1000) - j.t0) : ""}
     ${j.progress && j.progress[1] ? ` · step ${j.progress[0]}/${j.progress[1]}` : ""}
     ${["queued", "running"].includes(j.state) ? ` <button data-cancel="${j.id}">Cancel</button>` : ""}
@@ -711,7 +731,7 @@ $("insp").addEventListener("drop", e => {
   if (N[id] && N[id].type === "image") { IF.refs[+sl.dataset.slot] = id; saveIF(); drawImageForm(); }
 });
 $("insp").onclick = e => {
-  const t = e.target.closest("[data-go],[data-use],[data-useend],[data-drop],[data-goshot],[data-render],[data-cancel],[data-restore],[data-mode],[data-unslot],[data-seed],[data-makestill]");
+  const t = e.target.closest("[data-go],[data-use],[data-useend],[data-drop],[data-reject],[data-goshot],[data-render],[data-cancel],[data-restore],[data-mode],[data-unslot],[data-seed],[data-makestill]");
   if (!t) return;
   e.preventDefault();
   if ((t.dataset.go || t.dataset.goshot) && unsaved()) return;
@@ -729,6 +749,7 @@ $("insp").onclick = e => {
   else if (t.dataset.restore) { if (editDirty) return status("Save or revert your changes first.", true); post("/api/take/restore", { id: t.dataset.restore, version: S.yaml.version }); }
   else if (t.dataset.use) post("/api/assign", { shot: sel.shot, id: t.dataset.use });
   else if (t.dataset.useend) post("/api/assign", { shot: sel.shot, id: t.dataset.useend, role: "end" });
+  else if (t.dataset.reject) post("/api/reject", { id: t.dataset.reject, on: true });
   else if (t.dataset.drop) post("/api/candidate", { shot: sel.shot, id: t.dataset.drop, on: false }, "Removed.");
 };
 
@@ -753,7 +774,7 @@ function drawLineage(id) {
   const node = k => {
     if (missing[k]) return `<div class="ln missing" data-k="${esc(k)}" title="${esc(missing[k].name || "")}">${esc(missing[k].name ? "not found:\n" + missing[k].name : "unknown")}</div>`;
     const n = N[k];
-    return `<button class="ln ${k === id ? "self" : ""}" data-go="${esc(k)}" data-k="${esc(k)}" title="${esc(n.paths[0].rel + (modelOf(n) ? "\n" + modelOf(n) : ""))}"><img src="/thumb/${esc(k)}" alt=""><span>${esc(shortLabel(n))}</span></button>`;
+    return `<button class="ln ${k === id ? "self" : ""} ${S.board.rejected[k] ? "rej" : ""}" data-go="${esc(k)}" data-k="${esc(k)}" title="${esc(n.paths[0].rel + (modelOf(n) ? "\n" + modelOf(n) : ""))}"><img src="/thumb/${esc(k)}" alt=""><span>${esc(shortLabel(n))}</span></button>`;
   };
   const lin = $("lin");
   lin.innerHTML = `<svg></svg>` + cols.map(c => `<div class="col"><h4>${c.title}</h4>${c.ids.map(node).join("")}</div>`).join("");

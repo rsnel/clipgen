@@ -216,7 +216,7 @@ class Board:
             self.state = json.loads(self.state_file.read_text())
         except Exception:
             self.state = {}
-        for k, d in (("stars", {}), ("notes", {}), ("cand", {}), ("edges", []), ("history", [])):
+        for k, d in (("stars", {}), ("notes", {}), ("cand", {}), ("edges", []), ("history", []), ("rejected", {})):
             self.state.setdefault(k, d)
         self.nodes = {}
         self.by_path = {}
@@ -541,7 +541,7 @@ class Board:
                                 "comfy": str(self.comfy) if self.comfy else None},
                     "shots": self.shots_json,
                     "nodes": sorted(self.nodes.values(), key=lambda n: -n["time"]),
-                    "board": {k: self.state[k] for k in ("stars", "notes", "cand", "history")},
+                    "board": {k: self.state[k] for k in ("stars", "notes", "cand", "history", "rejected")},
                     "grid": {"bpm": self.cfg_value("bpm"), "first_beat": self.cfg_value("first_beat", 0.0),
                              "beats_per_bar": self.cfg_value("beats_per_bar", 4)},
                     "has_vocals": bool(pr and pr.vocals),
@@ -566,6 +566,33 @@ class Board:
             else:
                 self.state["stars"].pop(nid, None)
             self.save_state()
+
+    def reject(self, nid, on):
+        """Hide an image for good (from the gallery, candidates and results); on=False takes it back."""
+        n = self.nodes.get(nid)
+        if on:
+            if not n or n["type"] != "image":
+                raise ValueError("only images can be rejected")
+            used = [f"{s['id']} ({role})" for s in self.shots_json
+                    for role, x in (("start frame", s["image"]), ("end frame", s.get("endframe")),
+                                    ("character sheet", s.get("sheet")))
+                    if x and x.get("id") == nid]
+            if used:
+                raise ValueError(f"this image is in use: {', '.join(used)}; give those shots another image first")
+        with self.lock:
+            if on:
+                self.state["rejected"][nid] = time.time()
+                self.state["stars"].pop(nid, None)
+                for shot in list(self.state["cand"]):
+                    lst = self.state["cand"][shot]
+                    if nid in lst:
+                        lst.remove(nid)
+                    if not lst:
+                        self.state["cand"].pop(shot)
+            else:
+                self.state["rejected"].pop(nid, None)
+            self.save_state()
+        return "Rejected; it won't be shown again (the Rejected filter has it, to take it back)." if on else "Taken back."
 
     def note(self, nid, text):
         with self.lock:
@@ -1535,7 +1562,9 @@ def make_handler(board):
                 return self.send_json({"error": "bad json"}, 400)
             path = urlparse(self.path).path
             try:
-                if path == "/api/star":
+                if path == "/api/reject":
+                    msg = board.reject(body["id"], bool(body.get("on", True)))
+                elif path == "/api/star":
                     board.star(body["id"], bool(body.get("on")))
                     msg = "ok"
                 elif path == "/api/note":
