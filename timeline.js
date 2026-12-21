@@ -159,8 +159,10 @@ function draw() {
   });
   if (target < L.lines.length && !holding) {
     c.fillStyle = "#8d939a"; c.font = "10.5px system-ui";
-    const nxt = L.lines[target];
-    c.fillText(`next to tap: ${nxt.text.slice(0, 60)}`, 6, ly[1] - 4 + (L.lines.some(l => l.start != null && X(l.start) < 260 && X(l.end ?? l.start) > 0) ? 0 : 0));
+    const upcoming = L.lines.slice(target, target + 3).map(l => l.text.slice(0, 40)).join("  ·  ");
+    c.fillStyle = "rgba(20,22,25,.8)"; const tw = c.measureText("next: " + upcoming).width;
+    c.fillRect(w - tw - 14, ly[1] - 15, tw + 10, 14);
+    c.fillStyle = "#c9c4bd"; c.fillText("next: " + upcoming, w - tw - 9, ly[1] - 4);
   }
 
   // shots
@@ -253,16 +255,66 @@ function openText() {
 }
 function applyText() {
   const texts = $("lyrText").value.split(/\r?\n/).map(s => s.trim()).filter(s => s && !/^\[[^\]]*\]$/.test(s));
-  const old = L.lines; let j = 0;
-  L.lines = texts.map(t => {
-    // reuse an existing line with the same text (in order), so its times survive
-    let k = j; while (k < old.length && old[k].text !== t) k++;
-    if (k < old.length) { j = k + 1; return old[k]; }
-    return { key: ++keyc, orig: null, text: t, start: null, end: null };
-  });
+  L.lines = align(L.lines, texts);
   $("lyrBox").classList.remove("open");
   target = firstUntimed(); selLine = -1; markDirty();
 }
+// Keep timing through text edits: lines that stayed the same (longest common subsequence) keep
+// their times; between those, edited lines pair up in order with the old ones and keep theirs too.
+function align(old, texts) {
+  const n = old.length, m = texts.length;
+  const D = Array.from({ length: n + 1 }, () => new Int16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    D[i][j] = old[i].text === texts[j] ? D[i + 1][j + 1] + 1 : Math.max(D[i + 1][j], D[i][j + 1]);
+  const out = [];
+  let i = 0, j = 0, gapOld = [], gapNew = [];
+  const flush = () => {
+    gapNew.forEach((t, k) => {
+      const o = gapOld[k];
+      out.push(o ? Object.assign(o, { text: t }) : { key: ++keyc, orig: null, text: t, start: null, end: null });
+    });
+    gapOld = []; gapNew = [];
+  };
+  while (i < n || j < m) {
+    if (i < n && j < m && old[i].text === texts[j]) { flush(); out.push(old[i]); i++; j++; }
+    else if (j < m && (i >= n || D[i][j + 1] > D[i + 1][j])) gapNew.push(texts[j++]);   // ties: match old lines to the earliest copy
+    else gapOld.push(old[i++]);
+  }
+  flush();
+  return out;
+}
+async function importText(file) {
+  const t = await file.text();
+  // .lrc: keep only the words; plain text as is
+  $("lyrText").value = t.split(/\r?\n/).map(l => l.replace(/\[\d+:\d+(\.\d+)?\]/g, "").trim())
+    .filter(l => l && !/^\[[a-z]+:.*\]$/i.test(l)).join("\n");
+}
+// a line the singer repeats that isn't in the text: copy the line just tapped, tap it next
+function repeatLine() {
+  const src = L.lines[Math.max(0, target - 1)];
+  if (!src) return;
+  L.lines.splice(target, 0, { key: ++keyc, orig: null, text: src.text, start: null, end: null });
+  window.B.status(`Added a repeat of "${src.text}"; tap it next.`);
+  markDirty();
+}
+function deleteLine() {
+  if (selLine < 0 || !L.lines[selLine]) return;
+  const [gone] = L.lines.splice(selLine, 1);
+  if (target > selLine) target--;
+  selLine = Math.min(selLine, L.lines.length - 1);
+  window.B.status(`Removed "${gone.text}".`);
+  markDirty();
+}
+function editLine(i) {
+  const l = L.lines[i]; if (!l) return;
+  selLine = i;
+  $("lineText").value = l.text; $("lineBox").classList.add("open"); $("lineText").focus(); $("lineText").select();
+  $("lineOk").onclick = () => { const t = $("lineText").value.trim(); if (t) { l.text = t; markDirty(); } $("lineBox").classList.remove("open"); };
+}
+$("lineText").addEventListener("keydown", e => { if (e.key === "Enter") $("lineOk").click(); if (e.key === "Escape") $("lineBox").classList.remove("open"); });
+$("lineCancel").onclick = () => $("lineBox").classList.remove("open");
+$("lyrFile").onchange = e => { if (e.target.files[0]) importText(e.target.files[0]); e.target.value = ""; };
+$("lyrImport").onclick = () => $("lyrFile").click();
 
 // ------------------------------------------------------------------ grid
 function gridFromInputs() {
@@ -370,6 +422,12 @@ window.addEventListener("mouseup", async () => {
   }
   draw();
 });
+cv.addEventListener("dblclick", e => {
+  if (e.offsetY < LANES.lyr[0] || e.offsetY >= LANES.lyr[1]) return;
+  const t = T(e.offsetX);
+  const i = L.lines.findIndex(l => l.start != null && t >= l.start && t <= (l.end ?? l.start + 0.3));
+  if (i >= 0) editLine(i);
+});
 cv.addEventListener("wheel", e => {
   if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoom(e.deltaY < 0 ? 1.25 : 0.8, e.offsetX); }
 }, { passive: false });
@@ -393,7 +451,9 @@ document.addEventListener("keydown", e => {
   else if (k === "]" || k === "}") nudge("start", f);
   else if (k === ";" || k === ":") nudge("end", -f);
   else if (k === "'" || k === '"') nudge("end", f);
+  else if (k === "Delete" && e.shiftKey) deleteLine();
   else if (k === "Delete") { const l = L.lines[selLine]; if (l) { l.start = l.end = null; markDirty(); } }
+  else if (k === "r" || k === "R") repeatLine();
   else if (k === "b" || k === "B") tapTempo();
   else if (k === "c" || k === "C") cutAt(audio.currentTime);
   else if (k === "+" || k === "=") zoom(1.5);

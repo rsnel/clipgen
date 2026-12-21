@@ -167,15 +167,24 @@ textarea { width:100%; min-height:56px; padding:7px 9px; resize:vertical; }
 </section>
 <div class="overlay" id="lyrBox">
   <b>Lyrics</b>
-  <div class="hint">One sung line per row. Blank rows and [Chorus]-style labels are skipped. Lines whose text you keep keep their timing.</div>
+  <div class="hint">One sung line per row, in the order they're sung: if the song repeats a line, write it again.
+    Blank rows and [Chorus]-style labels are skipped. Lines you keep or only correct keep their timing.</div>
   <textarea id="lyrText" spellcheck="false"></textarea>
-  <div class="row"><button class="primary" id="lyrApply">Apply</button><button id="lyrCancel">Cancel</button></div>
+  <div class="row"><button class="primary" id="lyrApply">Apply</button><button id="lyrCancel">Cancel</button>
+    <span style="flex:1"></span><button id="lyrImport">Import text or .lrc file…</button><input type="file" id="lyrFile" accept=".txt,.lrc,text/plain" hidden></div>
+</div>
+<div class="overlay" id="lineBox" style="inset:30% 25% auto 25%">
+  <b>Line text</b>
+  <input id="lineText" style="padding:6px 9px">
+  <div class="row"><button class="primary" id="lineOk">OK</button><button id="lineCancel">Cancel</button></div>
 </div>
 <div class="overlay" id="tlHelp">
   <b>Timeline keys</b>
   <div><kbd>Space</kbd> play; while playing, <b>hold</b> it for as long as the next line is sung</div>
   <div><kbd>Enter</kbd> pause/play · <kbd>←</kbd><kbd>→</kbd> 2 s back/ahead · <kbd>+</kbd><kbd>−</kbd> zoom (or Ctrl+wheel)</div>
   <div><kbd>↑</kbd><kbd>↓</kbd> select a lyric line · <kbd>T</kbd> tap again from it · <kbd>L</kbd> play it · <kbd>Del</kbd> clear its times</div>
+  <div><kbd>R</kbd> the singer repeats a line the text doesn't have: adds a copy of the line just tapped, to tap next</div>
+  <div>Double-click a line to change its text · <kbd>Shift</kbd>+<kbd>Del</kbd> removes the selected line</div>
   <div><kbd>[</kbd><kbd>]</kbd> move its start · <kbd>;</kbd><kbd>'</kbd> move its end (Shift: finer) · or drag its edges</div>
   <div><kbd>C</kbd> cut here: a new shot starts at the playhead (snapped)</div>
   <div>Drag a cut (the bar at a shot's left edge) to move it; hold <kbd>Shift</kbd> to not snap</div>

@@ -15,7 +15,10 @@ python clipgen.py board shots.yaml --song song.wav \
 and open http://127.0.0.1:8765/. The first run creates `shots.yaml` and an empty `song.lrc`. The
 board's timeline then does the rest:
 
-1. **Lyrics:** *Edit text*, paste the lyrics, *Apply*. Press Space to play and **hold Space
+1. **Lyrics:** *Edit text*, paste the lyrics or *Import* a text or .lrc file (Suno's `[Verse]`
+   labels are skipped), *Apply*. Edit freely: lines you keep or only correct keep their timing.
+   If the singer repeats a line the text doesn't have, press `R` while tapping to add a copy of
+   the line you just tapped. Double-click a line to change its text; Shift+Del removes one. Press Space to play and **hold Space
    for as long as each line is sung**. Fix lines by dragging their edges or with `[` `]` `;` `'`.
    *Save lyrics* writes `song.lrc`. If you add or remove lines later, the cuts that point at
    lyric lines (`at: line 7`) are renumbered so they stay on the same words.
