@@ -353,6 +353,30 @@ function drawGallery() {
 $("gallery").onclick = e => { const t = e.target.closest(".tile"); if (t && !unsaved()) { sel = { id: t.dataset.id }; drawGallery(); drawInsp(); } };
 $("gallery").addEventListener("dragstart", e => { const t = e.target.closest(".tile"); if (t) e.dataTransfer.setData("text/plain", t.dataset.id); });
 
+// the settings an image was made with, for "Make again…": the board's own record when it made it
+// (the prompt with its {variables}), otherwise what ComfyUI wrote into the PNG
+function againSettings(n) {
+  const r = S.board.made[n.id], m = n.meta || {};
+  let mode, prompt, negative, refs, w, h, seed, shot = "";
+  if (r) {
+    ({ mode, prompt, seed } = r); negative = r.negative || ""; refs = (r.refs || []).slice(0, 3);
+    w = r.width; h = r.height; shot = r.shot || "";
+  } else {
+    const loads = (m.loads || []).slice().sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+    mode = loads.length || (m.models || []).some(x => /edit/i.test(x.name)) ? "edit" : "generate";
+    prompt = m.prompt || ""; negative = m.negative || ""; seed = m.seed;
+    refs = loads.map(l => (n.parents.find(p => p.name === l.name) || {}).id).filter(id => id && N[id]).slice(0, 3);
+    if (mode === "generate" && m.latent) [w, h] = m.latent.split("×").map(Number);
+    else if (mode === "edit" && n.w) { w = n.w; h = n.h; }
+  }
+  while (refs.length < 3) refs.push(null);
+  const out = { mode, prompt, refs, seed: seed != null ? String(seed) : "", batch: "1", shot, job: null };
+  if (mode === "generate") { out.negative = negative; if (w && h) out.size = `${w}x${h}`; }
+  else out.esize = w && h ? `${w}x${h}` : "same";
+  status("Same prompt, references, size and seed: change what you want and make it. Clear the seed for a new one.");
+  return out;
+}
+
 // reject: hide for good, and go on to the next image in the gallery
 async function rejectImage(id) {
   const tiles = [...document.querySelectorAll("#gallery .tile")].map(t => t.dataset.id);
@@ -403,6 +427,7 @@ function drawInsp() {
         : `<button id="star">${S.board.stars[n.id] ? "★ Starred" : "☆ Star"}</button>`}
       ${n.type === "image" && !S.board.rejected[n.id] ? `<button id="reject" class="danger" title="Never show this image again (X)">✕ Reject</button>` : ""}
       ${n.type === "image" ? `<button id="editImg">Edit this image</button>` : ""}
+      ${n.type === "image" && (S.board.made[n.id] || (n.meta && n.meta.prompt)) ? `<button id="againImg" title="Open Make an image with this image's prompt, references, size and seed">Make again…</button>` : ""}
       ${n.type === "image" ? shotSelect() : ""}
     </div>
     ${n.type === "clip" && !n.current ? `<div class="row"><span class="hint">An older take of ${esc(n.base)}.</span>${n.restorable ? `<button data-restore="${esc(n.id)}">Restore this take</button>` : ""}</div>` : ""}
@@ -433,6 +458,7 @@ function drawInsp() {
   if ($("star")) $("star").onclick = () => post("/api/star", { id: n.id, on: !S.board.stars[n.id] });
   if ($("reject")) $("reject").onclick = () => rejectImage(n.id);
   if ($("unreject")) $("unreject").onclick = () => post("/api/reject", { id: n.id, on: false });
+  if ($("againImg")) $("againImg").onclick = () => openImageForm(againSettings(n));
   if ($("editImg")) $("editImg").onclick = () => openImageForm({ mode: "edit", refs: [n.id, IF.refs[1], IF.refs[2]] });
   if ($("saveAs")) $("saveAs").onsubmit = e => {
     e.preventDefault();
@@ -507,6 +533,7 @@ const SIZES = [["1664x928", "16:9 · 1664×928"], ["928x1664", "9:16 · 928×166
 // Qwen-Image-Edit 2511 works best near one megapixel; "same" follows the image to change
 const ESIZES = [["same", "Same shape as image 1"], ["1344x768", "16:9 · 1344×768"], ["768x1344", "9:16 · 768×1344"],
   ["1024x1024", "1:1 · 1024×1024"], ["1184x880", "4:3 · 1184×880"], ["880x1184", "3:4 · 880×1184"], ["1248x832", "3:2 · 1248×832"]];
+const withCustom = (list, v) => !v || list.some(([x]) => x === v) ? list : list.concat([[v, `as before · ${v.replace("x", "×")}`]]);
 const IF = { esize: "same", mode: "generate", prompt: "", negative: "", refs: [null, null, null], size: "1664x928", seed: "", batch: "2", shot: "", job: null };
 try { Object.assign(IF, JSON.parse(localStorage.getItem("clipgen-imgform") || "{}"), { job: null }); } catch (e) {}
 const saveIF = () => { try { localStorage.setItem("clipgen-imgform", JSON.stringify(IF)); } catch (e) {} };
@@ -529,8 +556,8 @@ function drawImageForm() {
       <p class="hint" style="margin:-2px 0 4px 100px">${vars ? `Variables (click to insert): ${(S.vars || []).map(v => `<button type="button" class="chip" data-insvar="${esc(v)}" title="${esc(((S.project_text || {}).vars || {})[v] || "")}">{${esc(v)}}</button>`).join(" ")}` : "No variables yet."}
         <a href="#" data-opencast>edit</a>${IF.shot ? `; for a shot also {scene}, {lyrics}, {@id.scene}` : ""}</p>
       ${IF.mode === "generate" ? `<label><span>Negative</span><input name="negative" value="${esc(IF.negative)}" placeholder="the workflow's own if empty"></label>
-        <label><span>Size</span><select name="size">${SIZES.map(([v, l]) => `<option value="${v}" ${IF.size === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>`
-      : `<label><span>Size</span><select name="esize">${ESIZES.map(([v, l]) => `<option value="${v}" ${IF.esize === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label><span>Size</span><select name="size">${withCustom(SIZES, IF.size).map(([v, l]) => `<option value="${v}" ${IF.size === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>`
+      : `<label><span>Size</span><select name="esize">${withCustom(ESIZES, IF.esize).map(([v, l]) => `<option value="${v}" ${IF.esize === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <p class="hint" style="margin:-2px 0 4px 100px">A new shape changes the frame, not the references: the model fills in or leaves out what doesn't fit.</p>`}
       <label><span>How many</span><select name="batch">${[1, 2, 3, 4].map(n => `<option ${String(IF.batch) === String(n) ? "selected" : ""}>${n}</option>`).join("")}</select></label>
       <label><span>Seed</span><input name="seed" inputmode="numeric" value="${esc(IF.seed)}" placeholder="random"></label>

@@ -216,7 +216,7 @@ class Board:
             self.state = json.loads(self.state_file.read_text())
         except Exception:
             self.state = {}
-        for k, d in (("stars", {}), ("notes", {}), ("cand", {}), ("edges", []), ("history", []), ("rejected", {})):
+        for k, d in (("stars", {}), ("notes", {}), ("cand", {}), ("edges", []), ("history", []), ("rejected", {}), ("made", {})):
             self.state.setdefault(k, d)
         self.nodes = {}
         self.by_path = {}
@@ -541,7 +541,7 @@ class Board:
                                 "comfy": str(self.comfy) if self.comfy else None},
                     "shots": self.shots_json,
                     "nodes": sorted(self.nodes.values(), key=lambda n: -n["time"]),
-                    "board": {k: self.state[k] for k in ("stars", "notes", "cand", "history", "rejected")},
+                    "board": {k: self.state[k] for k in ("stars", "notes", "cand", "history", "rejected", "made")},
                     "grid": {"bpm": self.cfg_value("bpm"), "first_beat": self.cfg_value("first_beat", 0.0),
                              "beats_per_bar": self.cfg_value("beats_per_bar", 4)},
                     "has_vocals": bool(pr and pr.vocals),
@@ -748,6 +748,12 @@ class Board:
                                      shot=shot, on_event=lambda k, d: self.job_event(job, k, d))
         job["result_ids"] = ["i" + cg.sha_file(p)[:16] for p in paths]
         job["seed"] = seed
+        with self.lock:          # how each image was asked for, so it can be made again
+            for k, rid in enumerate(job["result_ids"]):
+                self.state["made"][rid] = {**{x: sp_.get(x) for x in ("mode", "prompt", "negative", "refs",
+                                                                      "width", "height", "shot")},
+                                           "seed": int(seed) + k, "time": time.time()}
+            self.save_state()
         if shot:
             for rid in job["result_ids"]:
                 self.candidate(shot.id, rid, True)
