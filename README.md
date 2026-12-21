@@ -22,6 +22,10 @@ below write just `python`.
 
 ## Quick start: everything in the storyboard
 
+New to it? [TUTORIAL.md](TUTORIAL.md) goes from the wav files and the lyrics to a full set of
+reference images: Claudia's looks, other musicians, instruments, objects, places and character
+sheets.
+
 ```
 python clipgen.py stems song.wav                    # split off the vocals (demucs), once
 python clipgen.py board shots.yaml --song song.wav \
