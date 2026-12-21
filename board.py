@@ -750,7 +750,7 @@ class Board:
         if dst.exists():
             return json.loads(dst.read_text())
         sr = 8000
-        r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-ac", "1", "-ar", str(sr),
+        r = cg.sp(["ffmpeg", "-v", "error", "-i", str(src), "-ac", "1", "-ar", str(sr),
                             "-f", "s16le", "-"], capture_output=True)
         import array
         a = array.array("h", r.stdout[: len(r.stdout) // 2 * 2])
@@ -1067,7 +1067,7 @@ class Board:
         tmp = dst.with_name(f"{dst.stem}.{secrets.token_hex(3)}.tmp.mp4")
         src = ["-ss", f"{a0:.4f}", "-i", str(pr.song)] if a0 >= 0 else ["-i", str(pr.song)]
         af = ["-af", f"adelay={round(-a0 * 1000)}:all=1"] if a0 < 0 else []
-        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(clip), *src, "-map", "0:v:0", "-map", "1:a:0",
+        r = cg.sp(["ffmpeg", "-y", "-v", "error", "-i", str(clip), *src, "-map", "0:v:0", "-map", "1:a:0",
                             "-c:v", "copy", *af, "-c:a", "aac", "-b:a", "192k", "-shortest",
                             "-movflags", "+faststart", str(tmp)], capture_output=True)
         if r.returncode or not tmp.exists():
@@ -1095,7 +1095,7 @@ class Board:
             return None
         tmp = dst.with_name(f"{nid}_{secrets.token_hex(3)}.tmp.jpg")
         pre = ["-ss", "0.3"] if src.suffix.lower() == ".mp4" else []
-        r = subprocess.run(["ffmpeg", "-y", "-v", "error", *pre, "-i", str(src), "-frames:v", "1",
+        r = cg.sp(["ffmpeg", "-y", "-v", "error", *pre, "-i", str(src), "-frames:v", "1",
                             "-vf", "scale='min(400,iw)':-2", "-q:v", "4", str(tmp)],
                            capture_output=True)
         if r.returncode or not tmp.exists():

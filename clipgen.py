@@ -57,8 +57,19 @@ class ComfyError(Exception):
 
 # --------------------------------------------------------------------- utils
 
+def sp(cmd, **kw):
+    """subprocess.run for ffmpeg & co. that keeps its hands off the terminal: no stdin, and
+    ffmpeg's own key handling off (-nostdin). Without that, an ffmpeg interrupted by Ctrl+C
+    leaves the terminal without echo."""
+    cmd = [str(c) for c in cmd]
+    if Path(cmd[0]).name == "ffmpeg" and "-nostdin" not in cmd:
+        cmd.insert(1, "-nostdin")
+    kw.setdefault("stdin", subprocess.DEVNULL)
+    return subprocess.run(cmd, **kw)
+
+
 def run(cmd, what=None):
-    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+    r = sp(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f"{what or cmd[0]} failed:\n{' '.join(map(str, cmd))}\n"
                            f"{r.stderr[-3000:]}")
@@ -1149,7 +1160,7 @@ def slice_wav(src, dst, t0, dur):
 
 def mean_luma(path):
     """Average brightness (0-255) over a few frames, or None if it can't be measured."""
-    r = subprocess.run(["ffmpeg", "-v", "info", "-i", str(path), "-vf",
+    r = sp(["ffmpeg", "-v", "info", "-i", str(path), "-vf",
                         "select='not(mod(n\\,12))',signalstats,metadata=print:key=lavfi.signalstats.YAVG",
                         "-an", "-f", "null", "-"], capture_output=True, text=True)
     vals = [float(v) for v in re.findall(r"lavfi\.signalstats\.YAVG=([\d.]+)", r.stderr)]
@@ -1476,7 +1487,7 @@ def join(pr, preview=False):
     out = pr.out_dir / (stamp_name(pr.song.stem, "_preview" if preview else "") + ".mp4")
     af = []
     if pr.loudness is not None:
-        r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(pr.song), "-af",
+        r = sp(["ffmpeg", "-hide_banner", "-i", str(pr.song), "-af",
                             f"loudnorm=I={pr.loudness}:TP=-1:LRA=11:print_format=json",
                             "-f", "null", "-"], capture_output=True, text=True)
         m = re.findall(r"\{[^{}]*\}", r.stderr)
@@ -1672,7 +1683,22 @@ def cmd_stems(a):
 
 # --------------------------------------------------------------------- main
 
+def keep_terminal():
+    """Put the terminal back the way it was when clipgen exits, however it exits."""
+    try:
+        import atexit
+        import termios
+        fd = sys.stdin.fileno()
+        if not os.isatty(fd):
+            return
+        saved = termios.tcgetattr(fd)
+        atexit.register(lambda: termios.tcsetattr(fd, termios.TCSANOW, saved))
+    except (ImportError, OSError, ValueError):
+        pass
+
+
 def main():
+    keep_terminal()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("stems", help="split vocals with demucs")
