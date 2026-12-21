@@ -61,7 +61,9 @@ board's timeline then does the rest:
    can use the shot list's variables (`{identity}`, `{style}`, and with a shot `{scene}`,
    `{lyrics}`). Results are saved in `images/`, appear in the gallery with their ancestry, and
    become candidates of the chosen shot; *Use* makes one its start frame. *Edit this image* on
-   any image starts an edit from it. **Make again…** opens the form with an image's
+   any image starts an edit from it. Click the image in the inspector to see it at **real size** (one
+   image pixel per screen pixel, also on HiDPI screens): drag to look around, `F` switches
+   between real size and fit, a click or `Esc` closes. **Make again…** opens the form with an image's
    prompt (with its `{variables}` when the board made it), mode, references, size and seed;
    change what you want and make it. Keeping the seed shows exactly what your change did. **✕ Reject** (or `X`) hides an image for good: from the gallery,
    the candidates and the results, and the board moves on to the next one. The *Rejected*
