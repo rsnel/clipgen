@@ -41,10 +41,10 @@ header h1 b { color:var(--clay); font-weight:650; }
 .card .pic .live { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
 .st-done { color:var(--ok); } .st-failed { color:var(--warn); } .st-running,.st-cancelling { color:var(--clay); }
 
-#edit label { display:grid; grid-template-columns:104px minmax(0,1fr); gap:4px 10px; align-items:start; margin:6px 0; font-size:13px; }
-#edit label span { color:var(--dim); padding-top:6px; }
-#edit input, #edit select, #edit textarea { width:100%; padding:5px 8px; font-size:13.5px; }
-#edit textarea { min-height:0; font-family:inherit; }
+#edit label, #proj label, #fetchImg label { display:grid; grid-template-columns:104px minmax(0,1fr); gap:4px 10px; align-items:start; margin:6px 0; font-size:13px; }
+#edit label span, #proj label span, #fetchImg label span { color:var(--dim); padding-top:6px; }
+#edit input, #edit select, #edit textarea, #proj input, #proj select, #proj textarea, #fetchImg input { width:100%; padding:5px 8px; font-size:13.5px; }
+#edit textarea, #proj textarea { min-height:0; font-family:inherit; }
 #edit input::placeholder, #edit textarea::placeholder { color:#6d737a; }
 .seedrow { display:flex; gap:6px; } .seedrow input { flex:1; }
 #editWarn { color:var(--warn); }
@@ -94,6 +94,8 @@ button.danger { border-color:#7a4a3a; }
 .card.busy .pic::after, .card.queued .pic::after { position:absolute; left:6px; bottom:5px; font-size:11px; background:rgba(0,0,0,.7); padding:1px 6px; border-radius:9px; }
 .card.busy .pic::after { content:"rendering…"; color:var(--clay); }
 .card.queued .pic::after { content:"queued"; color:var(--dim); }
+.chip { padding:1px 6px; font-size:11px; font-family:monospace; margin:1px 0; }
+.var { margin:6px 0 10px; } #proj .var input.vname { width:auto; } .var textarea { width:100%; box-sizing:border-box; margin-top:4px; }
 .card.drop { border-color:var(--blue); box-shadow:0 0 0 2px var(--blue); }
 .card .pic { position:relative; height:96px; background:#0e1012 center/cover no-repeat; }
 .card .pic .ref { position:absolute; inset:0; display:grid; place-items:center; color:var(--dim); font-size:12px; text-align:center; padding:6px; }
@@ -162,6 +164,7 @@ textarea { width:100%; min-height:56px; padding:7px 9px; resize:vertical; }
   <h1>Story<b>board</b></h1>
   <span id="meta">loading…</span>
   <input id="search" type="search" placeholder="Search prompts and file names">
+  <button id="castBtn" title="Variables (Claudia's identity, looks, band, props) and the defaults every shot inherits">Cast &amp; defaults</button>
   <button id="newImg" class="primary">Make an image</button>
   <button id="rescan">Rescan</button>
   <button id="joinBtn" title="Join every rendered shot with the song (missing shots become stills)">Join</button>
@@ -231,6 +234,7 @@ $("filters").onclick = e => { const b = e.target.closest("button"); if (b) { fil
 $("search").oninput = e => { query = e.target.value.toLowerCase(); drawGallery(); };
 $("rescan").onclick = () => post("/api/rescan", {}, "Rescanned.");
 $("newImg").onclick = () => { if (!unsaved()) openImageForm(); };
+$("castBtn").onclick = () => { if (!unsaved()) { sel = { project: true }; drawGallery(); drawInsp(); } };
 
 function status(msg, err) { $("status").textContent = msg; $("status").className = err ? "err" : ""; $("status").title = msg; }
 
@@ -364,6 +368,7 @@ function drawInsp() {
   const el = $("insp");
   if (!sel) return;
   if (sel.form) return drawImageForm();
+  if (sel.project) return drawProject();
   if (sel.shot) return drawShot(SH[sel.shot]);
   const n = N[sel.id];
   if (!n) { el.innerHTML = `<p class="hint">That image is gone (moved or deleted).</p>`; return; }
@@ -401,10 +406,18 @@ function drawInsp() {
       ${(m.loads || []).length ? `<dt>Loaded</dt><dd>${m.loads.map(l => esc(l.name) + ` <span class="hint">(${esc(l.title)})</span>`).join("<br>")}</dd>` : ""}
       ${!n.meta && n.type === "image" ? `<dt>Workflow</dt><dd class="hint">none in this file (an upload, or saved without metadata)</dd>` : ""}
     </dl>
+    ${n.type === "image" ? `<h3>Keep in stills/</h3>
+    <form id="saveAs" class="row" autocomplete="off"><input name="name" placeholder="ref/looks/claudia_chorus_front" value="${esc(suggestName(n))}" style="flex:1">
+      <label class="hint" style="display:flex;gap:4px;align-items:center"><input type="checkbox" name="overwrite" style="width:auto">Replace</label><button type="submit">Save</button></form>
+    <div class="hint">Copies the image to stills/<i>name</i>.${esc(fileName(n).split(".").pop())}, so the shot list can use it by a clear name (references, sheets).</div>` : ""}
     <h3>Note</h3>
     <textarea id="note" placeholder="Why you like it, what to fix…">${esc(S.board.notes[n.id] || "")}</textarea>`;
   $("star").onclick = () => post("/api/star", { id: n.id, on: !S.board.stars[n.id] });
   if ($("editImg")) $("editImg").onclick = () => openImageForm({ mode: "edit", refs: [n.id, IF.refs[1], IF.refs[2]] });
+  if ($("saveAs")) $("saveAs").onsubmit = e => {
+    e.preventDefault();
+    post("/api/saveas", { id: n.id, name: e.target.elements.name.value, overwrite: e.target.elements.overwrite.checked });
+  };
   $("note").onchange = e => post("/api/note", { id: n.id, text: e.target.value }, "Note saved.");
   if ($("useIt")) {
     $("asShot").onchange = e => { selShot = e.target.value; syncUseButtons(); drawStrip(); };
@@ -490,7 +503,8 @@ function drawImageForm() {
       ${IF.mode === "edit" ? `<div class="slots">${slots}</div>
         <p class="hint">Drag images from the gallery into the slots. Refer to them in the prompt as image 1, image 2, image 3, e.g. "Put the woman from image 2 behind the desk in image 1".</p>` : ""}
       <label><span>Prompt</span><textarea name="prompt" rows="5" placeholder="${IF.mode === "edit" ? "What to change" : "What to make"}">${esc(IF.prompt)}</textarea></label>
-      <p class="hint" style="margin:-2px 0 4px 100px">${vars ? `Shot-list variables work here: ${esc(vars)}` : ""}${IF.shot ? `; for a shot also {scene}, {lyrics}, {@id.scene}` : ""}</p>
+      <p class="hint" style="margin:-2px 0 4px 100px">${vars ? `Variables (click to insert): ${(S.vars || []).map(v => `<button type="button" class="chip" data-insvar="${esc(v)}" title="${esc(((S.project_text || {}).vars || {})[v] || "")}">{${esc(v)}}</button>`).join(" ")}` : "No variables yet."}
+        <a href="#" data-opencast>edit</a>${IF.shot ? `; for a shot also {scene}, {lyrics}, {@id.scene}` : ""}</p>
       ${IF.mode === "generate" ? `<label><span>Negative</span><input name="negative" value="${esc(IF.negative)}" placeholder="the workflow's own if empty"></label>
         <label><span>Size</span><select name="size">${SIZES.map(([v, l]) => `<option value="${v}" ${IF.size === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
       <label><span>How many</span><select name="batch">${[1, 2, 3, 4].map(n => `<option ${String(IF.batch) === String(n) ? "selected" : ""}>${n}</option>`).join("")}</select></label>
@@ -532,6 +546,83 @@ function imageJobPanel() {
     ${j.state === "failed" ? `<pre>${esc((j.log || []).slice(-6).join("\n"))}</pre>` : ""}</div>`;
   if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
 }
+// ---------- cast & defaults (vars: and defaults: of the shot list)
+function suggestName(n) {
+  const p = n.paths.find(p => p.kind === "still");
+  return p ? p.rel.replace(/^stills\//, "").replace(/\.[^.]+$/, "") : "";
+}
+const DFIELDS = [["workflow", "Workflow", "select"], ["prompt", "Prompt", "area", "{identity}. {scene} {sung} {style}"],
+  ["negative", "Negative", "text"], ["image", "Start frame", "text", "stills/{id}.png"],
+  ["end_image", "End frame", "text", "none"], ["ref_sheet", "Character sheet", "text", "stills/sheets/chorus.png"],
+  ["continue", "Continue", "text", "parts · no"], ["audio", "Audio", "text", "vocals · mix · none"]];
+let projDirty = false;
+function drawProject() {
+  const el = $("insp"), P = S.project_text;
+  if (!S.yaml.editable) { el.innerHTML = `<p class="hint">To edit here, install ruamel.yaml where the board runs: <code>pip install ruamel.yaml</code></p>`; return; }
+  if (!P) { el.innerHTML = `<p class="hint">The shot list doesn't load right now; fix the problem shown at the top first.</p>`; return; }
+  const vrow = (k, v) => `<div class="var" data-orig="${esc(k)}"><div class="row"><input class="vname" value="${esc(k)}" placeholder="name, e.g. look_chorus" aria-label="Variable name" style="flex:1;font-family:monospace">
+      <button type="button" class="danger" data-delvar title="Remove this variable">✕</button></div>
+      <textarea class="vtext" rows="${Math.min(6, Math.max(2, Math.ceil(v.length / 60)))}" aria-label="Text of ${esc(k)}">${esc(v)}</textarea></div>`;
+  const drows = DFIELDS.map(([k, label, type, hint]) => {
+    const v = P.defaults[k] != null ? String(P.defaults[k]) : "";
+    const input = type === "area" ? `<textarea name="${k}" rows="3" placeholder="${esc(hint || "")}">${esc(v)}</textarea>`
+      : type === "select" ? `<select name="${k}"><option value="">—</option>${S.yaml.workflows.map(w => `<option ${v === w ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>`
+      : `<input name="${k}" value="${esc(v)}" placeholder="${esc(hint || "")}">`;
+    return `<label><span>${label}</span>${input}</label>`;
+  }).join("");
+  el.innerHTML = `
+    <h2>Cast &amp; defaults</h2>
+    <div class="sub">vars: and defaults: of ${esc(S.project.name)}</div>
+    <form id="proj" data-version="${esc(S.yaml.version)}" autocomplete="off">
+      <h3>Variables</h3>
+      <div class="hint">Fixed descriptions, written once: Claudia's identity, her looks, the band, instruments, props, places.
+        Use them in any prompt as <code>{name}</code>, also in <i>Make an image</i>.</div>
+      <div id="vars">${Object.entries(P.vars).map(([k, v]) => vrow(k, v)).join("")}</div>
+      <div class="row"><button type="button" id="addVar">Add variable</button></div>
+      <h3>Defaults</h3>
+      <div class="hint">What every shot uses unless it says otherwise.${P.other_defaults.length ? ` Also set in the file: ${P.other_defaults.map(esc).join(", ")}.` : ""}</div>
+      ${drows}
+      <div class="row"><button type="submit" class="primary" id="saveProj" disabled>Save</button><button type="button" id="revertProj" disabled>Revert</button></div>
+      <div class="hint">Saving writes ${esc(S.project.name)} (comments kept, a backup goes to .clipgen/yaml_backups). It is refused if a prompt would use a variable that no longer exists.</div>
+    </form>
+    <h3>Add an image from a web address</h3>
+    <form id="fetchImg" autocomplete="off">
+      <label><span>Address</span><input name="url" placeholder="https://claudia.gallery/kit/claudia-face-sheet.png"></label>
+      <label><span>Save as</span><input name="name" placeholder="ref/claudia/claudia-face-sheet"></label>
+      <div class="row"><button type="submit">Download into stills/</button><label class="hint" style="display:flex;gap:4px;align-items:center"><input type="checkbox" name="overwrite" style="width:auto">Replace</label></div>
+    </form>`;
+  const f = $("proj");
+  const dirty = () => { projDirty = true; editDirty = "the cast and defaults"; $("saveProj").disabled = $("revertProj").disabled = false; };
+  f.oninput = dirty;
+  $("addVar").onclick = () => { $("vars").insertAdjacentHTML("beforeend", vrow("", "")); dirty(); $("vars").lastElementChild.querySelector(".vname").focus(); };
+  $("vars").onclick = e => { const b = e.target.closest("[data-delvar]"); if (b) { b.closest(".var").remove(); dirty(); } };
+  $("revertProj").onclick = () => { projDirty = false; editDirty = null; drawProject(); };
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const vars = {}, seen = new Set();
+    for (const row of $("vars").querySelectorAll(".var")) {
+      const name = row.querySelector(".vname").value.trim(), text = row.querySelector(".vtext").value.trim(), orig = row.dataset.orig;
+      if (!name && !text) continue;
+      if (!name) return status("A variable needs a name.", true);
+      if (seen.has(name)) return status(`${name} is there twice.`, true);
+      seen.add(name);
+      if (orig && orig !== name) vars[orig] = null;           // renamed
+      if (P.vars[name] !== text || orig !== name) vars[name] = text;
+    }
+    for (const k of Object.keys(P.vars)) if (!seen.has(k) && !(k in vars)) vars[k] = null;   // removed
+    const defaults = {};
+    for (const [k] of DFIELDS) { const v = f.elements[k].value, o = P.defaults[k] != null ? String(P.defaults[k]) : ""; if (v !== o) defaults[k] = v; }
+    if (!Object.keys(vars).length && !Object.keys(defaults).length) return;
+    const d = await post("/api/project/edit", { version: f.dataset.version, vars, defaults });
+    if (!d.error) { projDirty = false; editDirty = null; drawProject(); }
+  };
+  $("fetchImg").onsubmit = e => {
+    e.preventDefault();
+    const x = e.target.elements;
+    post("/api/fetch", { url: x.url.value, name: x.name.value, overwrite: x.overwrite.checked });
+  };
+}
+
 const FIELDS = [["at", "Starts at", "text", "12.5 · 1:02.5 · line 4 -0.2 · bar 9.3"], ["workflow", "Workflow", "select"],
   ["image", "Start frame", "text", "stills/{id}.png · @prev.last · @v1.at:1.5"],
   ["end_image", "End frame", "text", "none · stills/{id}_end.png · @next.image"],
@@ -594,6 +685,17 @@ function wireForm(s) {
     if (!d.error) { editDirty = null; selShot = prev && prev.base !== s.base ? prev.id : null; sel = selShot ? { shot: selShot } : null; drawAll(); }
   };
 }
+$("insp").addEventListener("click", e => {
+  const c = e.target.closest("[data-insvar]");
+  if (c) {
+    const t = $("imgForm") && $("imgForm").elements.prompt; if (!t) return;
+    const ins = `{${c.dataset.insvar}}`, a = t.selectionStart ?? t.value.length, b = t.selectionEnd ?? a;
+    t.value = t.value.slice(0, a) + ins + t.value.slice(b); t.focus(); t.selectionStart = t.selectionEnd = a + ins.length;
+    t.dispatchEvent(new Event("input", { bubbles: true }));
+    return;
+  }
+  if (e.target.closest("[data-opencast]")) { e.preventDefault(); $("castBtn").click(); }
+});
 $("insp").addEventListener("dragover", e => { const sl = e.target.closest(".slot"); if (sl) { e.preventDefault(); sl.classList.add("over"); } });
 $("insp").addEventListener("dragleave", e => { const sl = e.target.closest(".slot"); if (sl) sl.classList.remove("over"); });
 $("insp").addEventListener("drop", e => {

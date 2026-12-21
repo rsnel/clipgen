@@ -56,15 +56,20 @@ board's timeline then does the rest:
    `{lyrics}`). Results are saved in `images/`, appear in the gallery with their ancestry, and
    become candidates of the chosen shot; *Use* makes one its start frame. *Edit this image* on
    any image starts an edit from it.
-5. **Shots:** click a shot to give it a scene, a start frame and a prompt, then *Render clip*.
-6. **End frames (first to last frame):** give a shot an end frame and its clip is steered to
+5. **Cast & defaults** (header button): the shot list's variables (`{identity}`, looks, band,
+   props: fixed descriptions to use in any prompt) and the defaults every shot inherits, edited
+   in the browser; a change that would leave a prompt with an unknown `{name}` is refused. It
+   also downloads an image from a web address into `stills/` (Claudia's kit sheets). Any image
+   can be copied into `stills/` under a clear name with *Keep in stills/*.
+6. **Shots:** click a shot to give it a scene, a start frame and a prompt, then *Render clip*.
+7. **End frames (first to last frame):** give a shot an end frame and its clip is steered to
    finish on it: *End* on a candidate, *Use as end frame* on any image, or `end_image:` in the
    form, e.g. `@next.image` to end exactly on the next shot's start frame. Shots with an end
    frame use the workflow's `end_file:` variant (`ltx23_ia2v_halfres_f2lf_api.json`, which adds
    an LTXVAddGuide on the last frame and crops it off again after sampling; its strength is
    `IN_END_STRENGTH`, 1.0, settable per shot with `set: {IN_END_STRENGTH: 0.8}`). The combined
    workflow `ltx23_ia2v_halfres_plus_api.json` does end frames by itself, without `end_file:`.
-7. **Character sheet (keeps Claudia consistent):** pick a sheet image (her face from a few
+8. **Character sheet (keeps Claudia consistent):** pick a sheet image (her face from a few
    angles, outfit, props, on a plain background) and choose *Use as character sheet* (one shot)
    or *… for all shots* (writes `ref_sheet:` under `defaults:`). The sheet goes to LTX-2.3 through
    Lightricks' **Ingredients IC-LoRA**, wired like ComfyUI's "LTX-2.3 IC-LoRA: Reference Sheet
@@ -75,7 +80,7 @@ board's timeline then does the rest:
    a shot. Strengths: `set: {IN_REF_STRENGTH: 0.8}` (guide) and `IN_REF_LORA` (LoRA). The guide
    is as long as the clip, so sampling holds about twice as many video tokens: expect more
    VRAM and time per shot.
-8. **Latent pass-on (continue:):** `continue: "@prev"` (or `"@v1"`) makes a shot carry on from
+9. **Latent pass-on (continue:):** `continue: "@prev"` (or `"@v1"`) makes a shot carry on from
    the last latent frames of that clip instead of starting from a still. Every clip's video
    latent is kept next to it (`.clipgen/clips/*.latent`, from the workflow's `OUT_LATENT`
    SaveLatent); the next shot loads it (LoadLatent), cuts out the last frames (LatentCut;

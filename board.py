@@ -39,6 +39,9 @@ try:
 except ImportError:          # editing the shot list from the board needs ruamel.yaml
     YAML = None
 
+DEFAULTS_EDITABLE = {"workflow", "image", "end_image", "ref_sheet", "continue", "prompt", "negative",
+                     "scene", "action", "audio"}
+VAR_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 EDITABLE = {"at", "workflow", "image", "end_image", "ref_sheet", "continue", "scene", "action", "prompt", "negative", "seed", "like", "reuse", "audio"}
 
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp"}
@@ -542,6 +545,7 @@ class Board:
                              "beats_per_bar": self.cfg_value("beats_per_bar", 4)},
                     "has_vocals": bool(pr and pr.vocals),
                     "vars": sorted(pr.vars) if pr else [],
+                    "project_text": self.project_text(),
                     "image_workflows": self.image_workflows(),
                     "lyrics_version": self.lyrics_state()["version"] if pr else None,
                     "yaml": {"version": self.yaml_version(), "editable": YAML is not None,
@@ -1072,6 +1076,52 @@ class Board:
             return f"Saved {base}."
         return self.edit(version, change)
 
+    def project_text(self):
+        """vars: and defaults: as written in the shot list, for the Cast & defaults panel."""
+        pr = self.project
+        if not pr:
+            return None
+        cfg = pr.cfg
+        scal = lambda v: isinstance(v, (str, int, float)) and not isinstance(v, bool)
+        return {"vars": {k: str(v) for k, v in (cfg.get("vars") or {}).items()},
+                "defaults": {k: v for k, v in (cfg.get("defaults") or {}).items()
+                             if k in DEFAULTS_EDITABLE and scal(v)},
+                "other_defaults": sorted(k for k in (cfg.get("defaults") or {}) if k not in DEFAULTS_EDITABLE)}
+
+    def edit_project(self, version, vars_=None, defaults=None):
+        """Change vars: (name -> text, None deletes) and defaults: (field -> value, empty deletes)."""
+        vars_, defaults = vars_ or {}, defaults or {}
+        for k in vars_:
+            if not VAR_NAME.match(k):
+                raise ValueError(f"{k!r}: a variable name is letters, digits and _, not starting with a digit")
+        bad = set(defaults) - DEFAULTS_EDITABLE
+        if bad:
+            raise ValueError(f"can't edit {', '.join(sorted(bad))} here")
+
+        def change(doc):
+            if vars_:
+                if doc.get("vars") is None:
+                    doc["vars"] = CommentedMap()
+                v = doc["vars"]
+                for k, text in vars_.items():
+                    text = None if text is None else str(text).strip()
+                    if text is None or text == "":
+                        v.pop(k, None)
+                    else:
+                        v[k] = LiteralScalarString(text + "\n") if "\n" in text else text
+            if defaults:
+                if doc.get("defaults") is None:
+                    doc["defaults"] = CommentedMap()
+                d = doc["defaults"]
+                for k, val in defaults.items():
+                    val = self.coerce(k, val)
+                    if val is None:
+                        d.pop(k, None)
+                    else:
+                        d[k] = val
+            return "Saved the cast and defaults."
+        return self.edit(version, change)
+
     def add_shot(self, after, version):
         pr = self.project
         if not pr or after not in pr.groups:
@@ -1189,6 +1239,76 @@ class Board:
         self.edit(self.yaml_version(), change)
         self.scan(force=True)
         return f"{rel} is now the character sheet for " + ("every shot" if everywhere else pr.by_id[shot_id].base)
+
+    def stills_dest(self, name, ext):
+        """stills/<name><ext> for a name like ref/looks/claudia_chorus (no .., no absolute paths)."""
+        name = str(name or "").strip().strip("/")
+        if name.lower().startswith("stills/"):
+            name = name[7:]
+        if not name or not re.fullmatch(r"[A-Za-z0-9_\-./ ]+", name) or ".." in name.split("/"):
+            raise ValueError("name it like ref/looks/claudia_chorus_front (letters, digits, - _ /)")
+        stem = Path(name)
+        if stem.suffix.lower() in IMG_EXT:
+            ext, stem = stem.suffix.lower(), stem.with_suffix("")
+        return self.root / "stills" / f"{stem}{ext}"
+
+    def keep_file(self, data_or_src, dest, overwrite, parent=None):
+        if dest.exists() and not overwrite:
+            raise ValueError(f"{self.rel(dest)} already exists: pick another name, or tick Replace")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            old = dest.parent / ".old" / f"{dest.stem}_{datetime.now():%Y%m%d-%H%M%S}_{secrets.token_hex(2)}{dest.suffix}"
+            old.parent.mkdir(exist_ok=True)
+            shutil.move(dest, old)
+        tmp = dest.with_name(f".{dest.stem}.{secrets.token_hex(3)}{dest.suffix}")
+        if isinstance(data_or_src, bytes):
+            tmp.write_bytes(data_or_src)
+        else:
+            shutil.copyfile(data_or_src, tmp)
+        os.replace(tmp, dest)
+        if parent:
+            with self.lock:
+                self.state["edges"].append(["i" + self.file_record(dest)["sha"], parent, "saved as"])
+                self.save_state()
+        self.scan(force=True)
+        return f"Saved {self.rel(dest)}."
+
+    def save_as(self, nid, name, overwrite=False):
+        """Copy an image into stills/ under a name of your choosing (references, sheets)."""
+        n = self.nodes.get(nid)
+        if not n or n["type"] != "image":
+            raise ValueError("pick an image")
+        src = Path(n["paths"][0]["path"])
+        dest = self.stills_dest(name, src.suffix.lower())
+        if dest.exists() and self.by_path.get(str(dest.resolve())) == nid:
+            return f"{self.rel(dest)} is this image already"
+        if dest.suffix.lower() != src.suffix.lower():
+            tmp = self.work / f"convert_{secrets.token_hex(3)}{dest.suffix}"
+            cg.run(["ffmpeg", "-y", "-v", "error", "-i", src, tmp], "ffmpeg")
+            try:
+                return self.keep_file(tmp.read_bytes(), dest, overwrite, parent=nid)
+            finally:
+                tmp.unlink(missing_ok=True)
+        return self.keep_file(src, dest, overwrite, parent=nid)
+
+    def fetch_image(self, url, name, overwrite=False):
+        """Download an image (e.g. Claudia's kit sheets) into stills/."""
+        u = urlparse(str(url or "").strip())
+        if u.scheme not in ("http", "https") or not u.netloc:
+            raise ValueError("give a web address that starts with https://")
+        ext = Path(u.path).suffix.lower()
+        if not name:
+            name = Path(u.path).stem or "download"
+        req = urllib.request.Request(u.geturl(), headers={"User-Agent": "clipgen-board"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = r.read(64 << 20)
+            ctype = r.headers.get("Content-Type", "")
+        sniff = (".png" if data[:8] == b"\x89PNG\r\n\x1a\n" else ".jpg" if data[:3] == b"\xff\xd8\xff"
+                 else ".webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None)
+        if not sniff:
+            raise ValueError(f"that address gave no PNG, JPEG or WebP image ({ctype or 'unknown type'})")
+        return self.keep_file(data, self.stills_dest(name, sniff if ext not in IMG_EXT or ext != sniff else ext),
+                              overwrite)
 
     def assign_end(self, shot_id, nid):
         """Make an image the shot's last frame (first-to-last frame)."""
@@ -1437,6 +1557,12 @@ def make_handler(board):
                     msg = board.cancel(body["id"])
                 elif path == "/api/shot/edit":
                     msg = board.edit_shot(body["base"], body.get("version"), body.get("fields") or {})
+                elif path == "/api/saveas":
+                    msg = board.save_as(body["id"], body.get("name"), bool(body.get("overwrite")))
+                elif path == "/api/fetch":
+                    msg = board.fetch_image(body.get("url"), body.get("name"), bool(body.get("overwrite")))
+                elif path == "/api/project/edit":
+                    msg = board.edit_project(body.get("version"), body.get("vars"), body.get("defaults"))
                 elif path == "/api/shot/add":
                     msg, new = board.add_shot(body["after"], body.get("version"))
                     return self.send_json({"ok": True, "message": msg, "new": new, "version": board.version})

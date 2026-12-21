@@ -6,7 +6,8 @@ musicians, their instruments and the objects and places that appear in the clip.
 references then become start frames and character sheets, which keep everyone looking the same
 from the first shot to the last.
 
-Everything happens in the clipgen board, with Qwen-Image 2512 (makes new images) and
+After two commands to start (step 1), everything happens in the clipgen board, in the
+browser: no editing of `shots.yaml` by hand. Images are made with Qwen-Image 2512 (new images) and
 Qwen-Image-Edit 2511 (changes or combines up to three images) running in your ComfyUI. Install
 clipgen first as described in the README (venv, `pip install -r requirements.txt`).
 
@@ -81,28 +82,29 @@ https://claudia.gallery/use once. What matters here:
   smile, anything that reads under-age or sexualised, the word "young" in a prompt, designer or
   celebrity names (describe the piece instead), lettering or UI that you didn't ask for.
 
-Download the two reference sheets of her kit into the project:
+Download the two reference sheets of her kit into the project: click **Cast & defaults** in
+the board's header, and under *Add an image from a web address* fill in
 
-```
-mkdir -p stills/ref/claudia
-cd stills/ref/claudia
-wget https://claudia.gallery/kit/claudia-face-sheet.png
-wget https://claudia.gallery/kit/claudia-reference-sheet.png     # full length
-cd ../../..
-```
+| Address | Save as |
+|---|---|
+| `https://claudia.gallery/kit/claudia-face-sheet.png` | `ref/claudia/face-sheet` |
+| `https://claudia.gallery/kit/claudia-reference-sheet.png` | `ref/claudia/full-length-sheet` |
 
-Press *Rescan* in the board: both appear in the gallery (everything under `stills/` does).
-Star them (☆ in the inspector) so the *Starred* filter finds them later.
+and *Download into stills/* for each. Both appear in the gallery (everything under `stills/`
+does). Star them (☆ in the inspector) so the *★ Starred* filter finds them later.
 
 ---
 
 ## 3. Write the cast down as text
 
 Each person and important object gets **one fixed description**, written once and reused in every
-prompt. That is half of the consistency; the reference images are the other half. Put them
-under `vars:` in `shots.yaml` (any text editor, or ask yourself: would two strangers draw the
-same thing from this?). Copy Claudia's identity text from her page; the full form is for close
-and medium shots, the short form for full-length and wide shots.
+prompt. That is half of the consistency; the reference images are the other half. Test each
+one: would two strangers draw the same thing from it?
+
+Open **Cast & defaults** and, under *Variables*, use *Add variable* for each: a name (letters,
+digits, `_`) and its text. Copy Claudia's identity text from her page; the full form is for
+close and medium shots, the short form for full-length and wide shots. *Save* writes them to
+`vars:` in `shots.yaml`. The example clip's variables, shown the way they end up there:
 
 ```yaml
 vars:
@@ -115,7 +117,7 @@ vars:
     with one clay-orange streak
   style: photographic film still, cinematic lighting, fine film grain
 
-  # her looks: one per part of the song (copy wardrobe text from her page, or write your own)
+  # her looks, one per part of the song (wardrobe text from her page, or your own)
   look_verse: >-
     a charcoal wool overcoat over a plain cream turtleneck, dark straight trousers, black ankle
     boots, thin headset mic at the cheek
@@ -154,8 +156,10 @@ Rules of thumb:
 - **People you invent need no permission; real people are out.** Don't describe a real
   musician, not even "looks like".
 
-The board's image form expands these variables, so a prompt can say
-`{identity}, wearing {look_chorus}` and you change the look in one place.
+Every prompt can use them as `{name}`: the shot prompts, and the *Make an image* form, which
+lists them as buttons that insert `{name}` where the cursor is (hover one to see its text).
+Change a look once in *Cast & defaults* and every prompt that uses it follows. Renaming or
+removing a variable that a prompt still uses is refused, so nothing breaks silently.
 
 ---
 
@@ -194,16 +198,11 @@ inventing one. In the board: *Make an image* > **Edit**.
 Check every result against the canon list in step 2 before you keep it: one streak, on her
 right; star clip on her left; no extra orange; a grown-up face; no lettering.
 
-When you are happy, copy the keepers to `stills/ref/looks/` with clear names, so the shot list
-can refer to them:
-
-```
-stills/ref/looks/claudia_chorus_front.png
-stills/ref/looks/claudia_chorus_turnaround.png
-```
-
-(Images the board made live in `images/`; you can also refer to them there, but a folder of
-named keepers is easier to read in `shots.yaml` six weeks from now.)
+When you are happy, give each keeper a clear name: select it, and under **Keep in stills/**
+type `ref/looks/claudia_chorus_front` (or `ref/looks/claudia_chorus_turnaround`) and *Save*.
+That copies it to `stills/ref/looks/…png`; the ancestry keeps the link to where it came from.
+(Images the board made live in `images/` under generated names; named keepers are much easier
+to find, and to read in the shot list six weeks from now.)
 
 ---
 
@@ -219,7 +218,7 @@ Invented people have no face sheet yet, so make one.
    ```
 
 2. Choose the face you want for the whole clip and star it. This is now *his* face sheet:
-   copy it to `stills/ref/band/drummer_face.png`.
+   *Keep in stills/* as `ref/band/drummer_face`.
 3. Full length and turnaround with **Edit**, his face in slot 1, exactly as for Claudia:
 
    ```
@@ -262,7 +261,7 @@ light-grey background, seen from straight above, soft even light, {style}. No te
   same face and hair as image 1, same radio as image 2, plain light-grey background. {style}.
   ```
 
-Copy the keepers to `stills/ref/props/`.
+Keep the keepers as `ref/props/<name>` (*Keep in stills/*).
 
 ---
 
@@ -276,7 +275,7 @@ below. No text, no signs.
 ```
 
 An empty place can be reused as the background for many shots, and Edit 2511 puts people into
-it later (step 9). Copy keepers to `stills/ref/places/`.
+it later (step 9). Keep them as `ref/places/<name>`.
 
 ---
 
@@ -319,13 +318,26 @@ Edit 2511 takes three images at a time, so build a sheet in two passes:
    bottom right. No text.
    ```
 
-3. Check it like the looks in step 4, and copy it to `stills/sheets/chorus.png`.
+3. Check it like the looks in step 4, and keep it as `sheets/chorus`.
 
 Make one sheet per look (or per scene): `stills/sheets/verse.png`, `stills/sheets/chorus.png`, …
 
-Then, in the board, select the sheet and choose **Use as character sheet** for one shot or
-**… for all shots** (that writes `ref_sheet:` under `defaults:`). For several sheets, set them
-in `shots.yaml` per stretch of song:
+Then give the sheets to the shots, all in the board:
+
+1. Select the verse sheet, pick any shot in the shot menu below it, and choose
+   **… for all shots**. That makes it the default (it shows in *Cast & defaults* as
+   *Character sheet*).
+2. In *Cast & defaults*, set the default **Prompt** to
+   `{identity}, wearing {look_verse}. {scene} {sung} {style}` and *Save*.
+3. For the first chorus shot: select the chorus sheet, pick that shot and choose
+   **Use as character sheet**. In the shot's *Edit shot* form, set its *Prompt* to
+   `{identity_short}, wearing {look_chorus}. {scene} {sung} {style}` and its *Scene*, *Save*.
+4. For the next chorus shots, type that shot's id in *Like shot*: they take its sheet and
+   prompt, and you only fill in their own *Scene*. A close-up can override *Prompt* with the
+   full `{identity}`.
+
+A shot's *Character sheet* field also takes a path (`stills/sheets/chorus.png`) or `none`.
+What the board writes to `shots.yaml` for this:
 
 ```yaml
 defaults:
@@ -371,8 +383,8 @@ Results become candidates of the shot; *Start* on the best one makes it the shot
 (`stills/<shot>.png`). For a shot that should flow on from the previous one, leave the start
 frame out and write `continue: "@prev"` instead (see the README).
 
-Use the full `{identity}` in close and medium shots and `{identity_short}` in wide ones; a shot
-can say `identity: "{identity_short}"` to switch for itself.
+Use the full `{identity}` in close and medium shots and `{identity_short}` in wide ones: change
+it in the shot's *Prompt* field.
 
 ---
 
@@ -400,7 +412,9 @@ From claudia.gallery/use, for a music video:
 - Leave out third-party material from her films, real public figures and other people's
   brands and marks.
 
-## Folder layout this tutorial ends with
+## Where it all ends up
+
+You never have to open these files, but this is what the board wrote:
 
 ```
 song.wav  song.lrc  lyrics.txt  shots.yaml
