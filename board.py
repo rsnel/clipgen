@@ -351,7 +351,7 @@ class Board:
             if pr:
                 for sh in pr.order:
                     if not sh.reuse and sh.hash:
-                        current[sh.hash] = sh
+                        current[sh.clip_hash] = sh
             for path in clip_files:
                 m = re.match(r"^(.+)_([0-9a-f]{16})$", path.stem)
                 if not m:
@@ -368,8 +368,8 @@ class Board:
                         start = by_path.get(str(sh.image[1].resolve()))
                     elif sh.image and sh.image[0] == "ref":
                         g, idx = pr.ref_frame(sh.image)
-                        fp = pr.work / "frames" / f"{cg.safe(g.id)}_{g.hash}_{idx}.png"
-                        start = by_path.get(str(fp.resolve())) if fp.exists() else "c" + g.hash
+                        fp = pr.work / "frames" / f"{cg.safe(g.id)}_{g.clip_hash}_{idx}.png"
+                        start = by_path.get(str(fp.resolve())) if fp.exists() else "c" + g.clip_hash
                 if sh:
                     info = {"prompt": pr.text(sh, "prompt"), "negative": pr.text(sh, "negative"),
                             "seed": sh.seed, "frames": sh.total, "workflow": sh.wf.name}
@@ -390,7 +390,7 @@ class Board:
                                 if sh and sh.end_image and sh.end_image[0] == "file" and sh.end_image[1].exists() else []) +
                                self.sheet_parent(meta, sh) +
                                ([{"id": meta["cont_id"], "via": "continues", "name": ""}] if meta.get("cont_id") else
-                                [{"id": "c" + sh.cont[1].hash, "via": "continues", "name": ""}] if sh and sh.cont else [])}
+                                [{"id": "c" + sh.cont[1].clip_hash, "via": "continues", "name": ""}] if sh and sh.cont else [])}
             for child, parent, label in self.state["edges"]:
                 if child in nodes:
                     nodes[child]["parents"].append({"id": parent, "via": label, "name": ""})
@@ -462,7 +462,7 @@ class Board:
                 p = s.image[1]
                 img = {"kind": "file", "rel": self.rel(p), "exists": p.exists(),
                        "id": self.by_path.get(str(p.resolve()))}
-            clip = "c" + g.hash if g.hash and pr.have(s) else None
+            clip = "c" + g.clip_hash if g.hash and pr.have(s) else None
             end = None
             last = pr.groups[s.base][-1]
             if not s.reuse and last.f.get("end_image"):
@@ -970,7 +970,7 @@ class Board:
                 host = base
         if not host:
             raise ValueError("there is already a cut there")
-        new = self.new_id(host)
+        new = self.new_id(t)
 
         def change(doc):
             i, _ = self.find(doc, host)
@@ -982,12 +982,17 @@ class Board:
             return f"Cut at {cg.fmt_t(t)}: new shot {new}."
         return self.edit(version, change), new
 
-    def new_id(self, host):
+    def new_id(self, t):
+        """A new shot is named after where it starts: t01_12 for 1:12, t01_12_5 for 1:12.5.
+
+        The name stays when the cut moves later; it is a name, not a position, so adding a cut
+        before it never changes it (as numbering s01, s02, ... would)."""
         taken = set(self.project.groups) if self.project else set()
-        if re.fullmatch(r"s\d+[a-z]*", host):
-            return next(f"s{i:02d}" for i in range(1, 1000) if f"s{i:02d}" not in taken)
-        return next(f"{host}{c}" for c in "bcdefghijklmnopqrstuvwxyz" + "".join(map(str, range(2, 99)))
-                    if f"{host}{c}" not in taken)
+        tenths = int(round(float(t) * 10))
+        m, rest = divmod(tenths, 600)
+        sec, tenth = divmod(rest, 10)
+        base = f"t{m:02d}_{sec:02d}" + (f"_{tenth}" if tenth else "")
+        return next(x for x in [base] + [base + c for c in "bcdefghijklmnopqrstuvwxyz"] if x not in taken)
 
     # ---- editing the shot list
     def yaml_version(self):
@@ -1129,7 +1134,7 @@ class Board:
             raise ValueError(f"no shot {after}")
         g = pr.groups[after]
         mid = round((g[0].start + g[-1].end) / 2, 2)
-        new = self.new_id(after)
+        new = self.new_id(mid)
 
         def change(doc):
             i, _ = self.find(doc, after)
@@ -1165,7 +1170,7 @@ class Board:
             return None
         self.edit(version, change)
         sh = self.project.by_id.get(meta.get("shot")) if self.project else None
-        if sh and sh.hash == meta.get("hash"):
+        if sh and meta.get("hash") in (sh.hash, sh.clip_hash):
             return f"Restored {base}'s take from {datetime.fromtimestamp(n['time']):%d %b %H:%M}; its clip is in use again."
         return (f"Restored {base}'s settings from that take, but the clip doesn't match any more: something "
                 f"outside the shot changed (defaults, workflow, a still, or the shots around it).")
@@ -1185,7 +1190,7 @@ class Board:
             meta = json.loads(clip.with_suffix(".json").read_text())
             a0 = float(meta["start"]) - float(meta["lead"]) / float(meta["fps"])
         except (OSError, ValueError, KeyError, ZeroDivisionError):
-            sh = next((x for x in pr.order if not x.reuse and x.hash == h), None)
+            sh = next((x for x in pr.order if not x.reuse and h in (x.hash, x.clip_hash)), None)
             if not sh:
                 return None
             a0 = sh.a0

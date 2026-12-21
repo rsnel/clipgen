@@ -125,3 +125,31 @@ check("14" not in d["nodes"] and d["sampler"]["model"] == ["8", 0], "d: no sheet
 print("PLUS PASS" if ok else "PLUS FAIL"); sys.exit(0 if ok else 1)
 PY
 ls .clipgen/clips/*.latent | wc -l | sed 's/^/latents kept: /'
+
+# ---- a cut added later inside a rendered shot: the longer take still covers the shorter shot
+cd "$T" && mkdir -p cover && cd cover && cp ../vocals.wav ../song.wav ../lyrics.lrc . && cp -r ../stills ../workflows .
+cat > shots.yaml <<'Y'
+song: song.wav
+vocals: vocals.wav
+lyrics: lyrics.lrc
+output: {width: 1280, height: 720, fps: 24, dir: out}
+comfy: {url: "http://127.0.0.1:8199"}
+workflows:
+  sing: {file: workflows/sing.json, fps: 24, frames: 8n+1, audio: vocals, lead_in: 2}
+defaults: {workflow: sing, prompt: "{scene} {sung}"}
+shots:
+  - {id: a, image: stills/still1.png, scene: Long.}
+  - {id: b, at: 12, image: stills/still2.png, scene: After.}
+Y
+$CG render shots.yaml | tr '\r' '\n' | grep -E '^\[|FAILED'
+python3 - <<'PY'
+import re
+s = open("shots.yaml").read().replace("  - {id: b,", "  - {id: t00_06, at: 6, image: stills/still3.png, scene: Middle.}\n  - {id: b,")
+open("shots.yaml", "w").write(s)
+PY
+$CG plan shots.yaml | grep -E '^(a|t00_06|b) '
+$CG render shots.yaml | tr '\r' '\n' | grep -E '^\[|Wrote|FAILED'
+OUT=$(ls -t out/*.mp4 | head -1)
+F=$(ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$OUT")
+N=$(grep -c '"frames"' "$T/mock/log.jsonl")
+echo "cover: $F frames (want 720)"; [ "$F" = 720 ] && echo "COVER PASS" || { echo "COVER FAIL"; exit 1; }

@@ -243,7 +243,7 @@ defaults:
   negative: blurry, distorted face, extra fingers, text, watermark
 
 shots:
-  - id: s01
+  - id: t00_00                   # the board names new shots after where they start
     scene: ""
 """
 
@@ -529,6 +529,9 @@ class Shot:
     cont: tuple = None              # (shot whose clip we continue, its generator, latent index, count)
     deps: set = field(default_factory=set)
     hash: str = None
+    core: str = None                # hash of everything but the length (None: length matters)
+    clip_hash: str = None           # hash of the clip used: hash, or a longer take that covers it
+    cover: bool = False
     problem: str = None
 
     @property
@@ -547,6 +550,8 @@ class Project:
         cfg = yaml.safe_load(self.path.read_text()) or {}
         self.cfg = cfg
         self.warnings = []
+        self._records = None
+        self._lengthless = False
         self.work = self.p(cfg.get("workdir", ".clipgen"))
         if not cfg.get("song"):
             raise PlanError("shots file needs song:")
@@ -840,6 +845,8 @@ class Project:
             raise PlanError(f"text references loop: "
                             f"{' -> '.join(f'{a}.{b}' for a, b in stack + (key,))}")
         stack = stack + (key,)
+        if name in ("lyrics", "sung", "duration", "end") and self._lengthless:
+            return "*"                  # for the length-free key: these change when a cut moves in
         if name == "lyrics":
             return " / ".join(ln.text for ln in shot.lyrics)
         if name == "sung":
@@ -988,6 +995,7 @@ class Project:
     def compute_hash(self, shot):
         if shot.reuse:
             shot.hash = self.by_id[shot.reuse].hash
+            shot.clip_hash = self.by_id[shot.reuse].clip_hash
             if self.by_id[shot.reuse].problem:
                 shot.problem = f"reuses {shot.reuse}: {self.by_id[shot.reuse].problem}"
             return
@@ -1004,7 +1012,7 @@ class Project:
             t, g, idx, n = shot.cont
             if g.problem:
                 shot.problem = shot.problem or f"continues {t.id}, which has: {g.problem}"
-            d["cont"] = [g.hash, idx, n]
+            d["cont"] = [g.clip_hash, idx, n]
         d["sets"] = {k: self.input_id(shot, v) if isinstance(v, tuple) else v
                      for k, v in self.sets(shot).items()}
         if shot.f["audio"] != "none":
@@ -1012,7 +1020,45 @@ class Project:
             d["audio"] = [sha_file(src), round(shot.a0, 4), round(shot.total / wf.fps, 4)]
         if not self.text(shot, "prompt"):
             shot.problem = shot.problem or "no prompt"
-        shot.hash = sha_obj(d)[:16]
+        shot.hash = shot.clip_hash = sha_obj(d)[:16]
+        # the same shot, made longer: a cut added later shortens a shot, and its clip still
+        # fits (trimmed), as long as it starts at the same moment and needn't end on a frame
+        if not shot.end_image:
+            core = {k: v for k, v in d.items() if k not in ("frames", "audio", "prompt", "negative")}
+            self._lengthless = True
+            try:
+                core["prompt"], core["negative"] = self.text(shot, "prompt"), self.text(shot, "negative")
+            finally:
+                self._lengthless = False
+            core["start"] = round(shot.start, 4)
+            core["audio"] = d["audio"][0] if "audio" in d else None
+            shot.core = sha_obj(core)[:16]
+            self.find_cover(shot)
+
+    def clip_records(self):
+        if self._records is None:
+            self._records = []
+            for j in sorted((self.work / "clips").glob("*.json")) if (self.work / "clips").is_dir() else []:
+                try:
+                    r = json.loads(j.read_text())
+                except (OSError, ValueError):
+                    continue
+                if r.get("core") and j.with_suffix(".mp4").exists():
+                    r["_path"] = j.with_suffix(".mp4")
+                    self._records.append(r)
+        return self._records
+
+    def find_cover(self, shot):
+        """Use a longer take of this shot if there is no clip of exactly this length."""
+        if self.clip_path(shot).exists():
+            return
+        fits = [r for r in self.clip_records()
+                if r["core"] == shot.core and not r.get("black") and r.get("need", 0) >= shot.need
+                and (r.get("frames_got") or r.get("frames", 0)) >= r.get("lead", 0) + shot.need]
+        if not fits:
+            return
+        r = max(fits, key=lambda r: r.get("created") or 0)
+        shot.clip_hash, shot.lead, shot.total, shot.cover = r["hash"], int(r.get("lead", 0)), int(r["frames"]), True
 
     def input_id(self, shot, spec):
         if spec is None:
@@ -1022,12 +1068,12 @@ class Project:
         g, idx = self.ref_frame(spec)
         if g.problem:
             shot.problem = shot.problem or f"needs {g.id}, which has: {g.problem}"
-        return [g.hash, idx]
+        return [g.clip_hash, idx]
 
     # ---- paths
     def clip_path(self, shot):
         g = self.gen_source(shot)
-        return self.work / "clips" / f"{safe(g.id)}_{g.hash}.mp4"
+        return self.work / "clips" / f"{safe(g.id)}_{g.clip_hash or g.hash}.mp4"
 
     def latent_path(self, shot):
         return self.clip_path(shot).with_suffix(".latent")
@@ -1400,7 +1446,10 @@ def make_images(pr, kind, prompt, negative=None, refs=(), width=None, height=Non
                   preview=pr.comfy_preview if on_event else None)
     comfy.req("/system_stats")
     seed = int(seed) if seed not in (None, "") else int.from_bytes(os.urandom(6), "big")
-    values = {"IN_PROMPT": text, "IN_SEED": seed, "IN_BATCH": max(1, min(8, int(batch or 1)))}
+    # several images are made one after another (seed, seed+1, ...), not as one batch: a batch
+    # samples and decodes them all at once, which needs several times the memory on 16 GB
+    count = max(1, min(8, int(batch or 1)))
+    values = {"IN_PROMPT": text, "IN_SEED": seed, "IN_BATCH": 1}
     if negative is not None and str(negative).strip():
         values["IN_NEGATIVE"] = str(negative)
     refs = [Path(r) for r in refs if r]
@@ -1430,20 +1479,26 @@ def make_images(pr, kind, prompt, negative=None, refs=(), width=None, height=Non
         if "filename_prefix" in api[nid].get("inputs", {}):
             api[nid]["inputs"]["filename_prefix"] = f"clipgen/{kind}"
     print(f"{kind}: {text[:100]}{'...' if len(text) > 100 else ''}  (seed {seed})")
+    out_dir = pr.root / "images"
+    out_dir.mkdir(exist_ok=True)
+    paths = []
+    stem = stamp_name(kind)
     try:
-        outputs = comfy.wait(comfy.queue(api), kind)
-        files = [it for nid in (outs or list(outputs)) for it in (outputs.get(nid) or {}).get("images", [])
-                 if isinstance(it, dict) and it.get("type", "output") == "output"]
-        if not files:
-            raise ComfyError("the workflow finished but saved no image (needs a Save Image node)")
-        out_dir = pr.root / "images"
-        out_dir.mkdir(exist_ok=True)
-        paths = []
-        stem = stamp_name(kind)
-        for i, it in enumerate(files, 1):
-            dst = out_dir / f"{stem}_{i}{Path(it['filename']).suffix or '.png'}"
-            comfy.download(it, dst).rename(dst)
-            paths.append(dst)
+        for k in range(count):
+            job = copy.deepcopy(api)
+            for nid, key in wf.targets("IN_SEED"):
+                if nid in job:
+                    job[nid]["inputs"][key] = seed + k
+            label = kind if count == 1 else f"{kind} {k + 1}/{count}"
+            outputs = comfy.wait(comfy.queue(job), label)
+            files = [it for nid in (outs or list(outputs)) for it in (outputs.get(nid) or {}).get("images", [])
+                     if isinstance(it, dict) and it.get("type", "output") == "output"]
+            if not files:
+                raise ComfyError("the workflow finished but saved no image (needs a Save Image node)")
+            for it in files:
+                dst = out_dir / f"{stem}_{len(paths) + 1}{Path(it['filename']).suffix or '.png'}"
+                comfy.download(it, dst).rename(dst)
+                paths.append(dst)
         print(f"saved {len(paths)} image{'s' if len(paths) != 1 else ''} in {out_dir.name}/")
         return paths, seed
     finally:
@@ -1461,7 +1516,7 @@ def materialize(pr, spec, shot):
     clip = pr.clip_path(g)
     if not clip.exists():
         raise PlanError(f"{shot.id}: needs a frame of {g.id}, which isn't rendered")
-    dst = pr.work / "frames" / f"{safe(g.id)}_{g.hash}_{idx}.png"
+    dst = pr.work / "frames" / f"{safe(g.id)}_{g.clip_hash}_{idx}.png"
     if not dst.exists():
         dst.parent.mkdir(parents=True, exist_ok=True)
         extract_frame(clip, idx, dst)
@@ -1572,8 +1627,8 @@ def end_meta(pr, s):
         return {"end_image": str(p.relative_to(pr.root)) if p.is_relative_to(pr.root) else str(p),
                 "end_id": "i" + sha_file(p)[:16] if p.exists() else None}
     g, idx = pr.ref_frame(s.end_image)
-    fp = pr.work / "frames" / f"{safe(g.id)}_{g.hash}_{idx}.png"
-    return {"end_image": f"{g.id} frame {idx}", "end_id": "i" + sha_file(fp)[:16] if fp.exists() else "c" + g.hash}
+    fp = pr.work / "frames" / f"{safe(g.id)}_{g.clip_hash}_{idx}.png"
+    return {"end_image": f"{g.id} frame {idx}", "end_id": "i" + sha_file(fp)[:16] if fp.exists() else "c" + g.clip_hash}
 
 
 def spec_name(pr, spec):
@@ -1593,16 +1648,16 @@ def clip_meta(pr, s):
             start_id = "i" + sha_file(s.image[1])[:16]
     elif s.image:
         g, idx = pr.ref_frame(s.image)
-        fp = pr.work / "frames" / f"{safe(g.id)}_{g.hash}_{idx}.png"
+        fp = pr.work / "frames" / f"{safe(g.id)}_{g.clip_hash}_{idx}.png"
         image = f"{g.id} frame {idx}"
-        start_id = "i" + sha_file(fp)[:16] if fp.exists() else "c" + g.hash
-    return {"v": 1, "shot": s.id, "base": s.base, "hash": s.hash, "seed": s.seed,
+        start_id = "i" + sha_file(fp)[:16] if fp.exists() else "c" + g.clip_hash
+    return {"v": 1, "shot": s.id, "base": s.base, "hash": s.hash, "core": s.core, "seed": s.seed,
             "prompt": pr.text(s, "prompt"), "negative": pr.text(s, "negative"),
             "workflow": s.wf.name, "frames": s.total, "lead": s.lead, "need": s.need,
             "fps": s.wf.fps, "start": s.start, "end": s.end, "image": image, "start_id": start_id,
             **end_meta(pr, s),
             **({"ref_sheet": spec_name(pr, s.ref_sheet)} if s.ref_sheet else {}),
-            **({"continues": s.cont[0].id, "cont_id": "c" + s.cont[1].hash} if s.cont else {}),
+            **({"continues": s.cont[0].id, "cont_id": "c" + s.cont[1].clip_hash} if s.cont else {}),
             "entry": json.loads(json.dumps(pr.raw.get(s.base, {}), default=str))}
 
 
@@ -1757,7 +1812,7 @@ def norm_clip(pr, shot, N, preview):
     if pr.have(shot):
         g = pr.gen_source(shot)
         clip = pr.clip_path(shot)
-        key = sha_obj([g.hash, N, F, W, H, pr.fit])[:16]
+        key = sha_obj([g.clip_hash, g.lead, N, F, W, H, pr.fit])[:16]
         dst = pr.work / "norm" / f"{key}.mp4"
         if not dst.exists():
             vf = f"trim=start_frame={g.lead},setpts=N/({g.wf.fps}*TB),fps={F},{tail}"

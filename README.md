@@ -50,7 +50,11 @@ board's timeline then does the rest:
 3. **Cuts:** press `C` to start a new shot at the playhead, and drag a cut (the bar at a shot's
    left edge) to move it. Cuts snap to beats, bars or lyric lines, and are written as
    `at: bar 9.3` or `at: line 4`, so they stay put when the grid or lyric timing changes.
-   Hold Shift while dragging to place a cut freely.
+   Hold Shift while dragging to place a cut freely. New shots are named after where they start (`t01_12` for 1:12,
+   `t01_12_5` for 1:12.5), so you can work on the important parts first and fill in the rest
+   in any order. A cut added inside a shot that is already rendered doesn't throw its clip
+   away: the longer take still covers the now shorter shot (trimmed at the new cut), as long
+   as nothing else about the shot changed; only the new shot needs rendering.
 4. **Stills:** *Make an image* (or *Make a still for this shot* in a shot) runs Qwen-Image 2512
    (*Generate*) or Qwen-Image-Edit 2511 (*Edit*, with up to three images dragged in from the
    gallery: the image to change, then references). Both run as 4-step turbo workflows. Prompts
