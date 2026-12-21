@@ -105,6 +105,22 @@ The command-line route below (tapper.html, `init`, editing YAML by hand) still w
 tapper.html  ->  lyrics.lrc  ->  shots.yaml  ->  clipgen.py render  ->  out/<song>_<time>_<rand>.mp4
 ```
 
+## Black images or clips
+
+A black result means the numbers became NaN somewhere; clipgen warns when an image or clip
+comes out black. Find out where before changing anything:
+
+- **Watch the live preview in the board while it samples.** Black (or noise that never turns
+  into a picture) from the first steps: it goes wrong in **sampling**. A good preview and a black
+  result: it goes wrong in the **VAE decode**.
+- **Sampling:** check how ComfyUI is started. `--use-sage-attention` and `--fast` (fp8 matrix
+  multiply) are known to give black Qwen-Image results; start without them. An fp8 model with a
+  LoRA that only partly fits on the card (`loaded partially ... lowvram patches` in the log) is
+  the other usual suspect: try the bf16 model or the fp8 one without the LoRA once.
+- **Decode:** `--fp16-vae` causes black images; use the default or `--fp32-vae`.
+- A ComfyUI that gave good images before and only black ones now can be stuck in a bad state;
+  restart it.
+
 ## 1. Time the lyrics
 
 Open `tapper.html` in a browser, open the song and paste the lyrics (blank rows and `[Chorus]`

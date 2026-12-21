@@ -1499,6 +1499,10 @@ def make_images(pr, kind, prompt, negative=None, refs=(), width=None, height=Non
                 dst = out_dir / f"{stem}_{len(paths) + 1}{Path(it['filename']).suffix or '.png'}"
                 comfy.download(it, dst).rename(dst)
                 paths.append(dst)
+                luma = mean_luma(dst)
+                if luma is not None and luma < 19:      # 16 is black after the YUV conversion
+                    print(f"    warning: {dst.name} (seed {seed + k}) came out black: the numbers went NaN, "
+                          f"in sampling or in the VAE decode; see 'Black images' in the README")
         print(f"saved {len(paths)} image{'s' if len(paths) != 1 else ''} in {out_dir.name}/")
         return paths, seed
     finally:
