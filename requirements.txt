@@ -1,0 +1,4 @@
+# clipgen: python3 -m venv venv && venv/bin/pip install -r requirements.txt
+pyyaml>=6
+ruamel.yaml>=0.18      # editing shots.yaml from the board (keeps comments)
+librosa>=0.10          # beat detection in the board's timeline

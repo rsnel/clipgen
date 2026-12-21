@@ -4,6 +4,22 @@ clipgen builds a music video shot by shot with your local ComfyUI. You time the 
 cut the song into shots, write a prompt per shot (or point at other shots), and clipgen
 renders every shot through ComfyUI's API and joins them on the song, frame-exactly.
 
+## Install
+
+Needs Python 3.9 or newer and ffmpeg/ffprobe on the PATH. Install the Python packages in a
+virtual environment in the clipgen folder:
+
+```
+cd clipgen
+python3 -m venv venv
+venv/bin/pip install -r requirements.txt
+venv/bin/pip install -r requirements-stems.txt   # only for 'clipgen.py stems' (demucs, PyTorch)
+```
+
+Then run clipgen with that environment's Python, for example `venv/bin/python clipgen.py board …`
+(or `source venv/bin/activate` once per terminal and use `python clipgen.py …`). The examples
+below write just `python`.
+
 ## Quick start: everything in the storyboard
 
 ```
@@ -43,9 +59,6 @@ The command-line route below (tapper.html, `init`, editing YAML by hand) still w
 ```
 tapper.html  ->  lyrics.lrc  ->  shots.yaml  ->  clipgen.py render  ->  out/<song>_<time>_<rand>.mp4
 ```
-
-Needs Python 3.9+, `pip install pyyaml`, and ffmpeg/ffprobe on the PATH. The board also uses `ruamel.yaml` (editing the shot list) and `librosa` (beat detection): `pip install ruamel.yaml librosa`. `pip install demucs`
-is optional, for splitting off the vocals.
 
 ## 1. Time the lyrics
 

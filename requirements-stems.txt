@@ -1,0 +1,3 @@
+# Only for 'clipgen.py stems' (splitting off the vocals). demucs pulls in PyTorch, which is large;
+# skip this if you split the vocals elsewhere.
+demucs>=4
