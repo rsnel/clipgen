@@ -170,7 +170,9 @@ inventing one. In the board: *Make an image* > **Edit**.
 
 1. Drag `claudia-face-sheet.png` into the first slot. For full-length looks, drag
    `claudia-reference-sheet.png` into the second slot as well.
-2. Size: **3:4** (1104×1472) for a standing figure.
+2. Size: **3:4 · 880×1184** for a standing figure. (Edit mode has its own sizes, around one
+   megapixel, which suits Qwen-Image-Edit 2511; *Same shape as image 1* keeps the shape of the
+   image in the first slot.)
 3. Prompt (one per look):
 
    ```
@@ -192,7 +194,7 @@ inventing one. In the board: *Make an image* > **Edit**.
    evenly lit. No text.
    ```
 
-   at **16:9** (1664×928). The back view shows where the streak and clip sit, which shots from
+   at **16:9 · 1344×768**. The back view shows where the streak and clip sit, which shots from
    behind need.
 
 Check every result against the canon list in step 2 before you keep it: one streak, on her
@@ -288,7 +290,7 @@ clothes and objects the same across the clip.
 
 What makes a good sheet:
 
-- **16:9, 1664×928.** The sheet is fitted to the video frame; the same aspect ratio means no
+- **16:9** (in Edit mode 1344×768). The sheet is fitted to the video frame; the same aspect ratio means no
   black bars eat into it.
 - **A plain, light background**, every item separate, nothing overlapping.
 - **Claudia large**: her face takes the most room, at least one full-length view of the look.

@@ -55,7 +55,8 @@ board's timeline then does the rest:
    can use the shot list's variables (`{identity}`, `{style}`, and with a shot `{scene}`,
    `{lyrics}`). Results are saved in `images/`, appear in the gallery with their ancestry, and
    become candidates of the chosen shot; *Use* makes one its start frame. *Edit this image* on
-   any image starts an edit from it.
+   any image starts an edit from it. Edits get their own *Size* (about one megapixel, or *Same shape as image
+   1*): the output frame changes, the reference images go in whole.
 5. **Cast & defaults** (header button): the shot list's variables (`{identity}`, looks, band,
    props: fixed descriptions to use in any prompt) and the defaults every shot inherits, edited
    in the browser; a change that would leave a prompt with an unknown `{name}` is refused. It

@@ -1365,6 +1365,22 @@ def drop_node(api, nid):
             del n["inputs"][k]
 
 
+# the sizes ComfyUI's FluxKontextImageScale picks from (about one megapixel)
+KONTEXT_SIZES = [(672, 1568), (688, 1504), (720, 1456), (752, 1392), (800, 1328), (832, 1248), (880, 1184),
+                 (944, 1104), (1024, 1024), (1104, 944), (1184, 880), (1248, 832), (1328, 800), (1392, 752),
+                 (1456, 720), (1504, 688), (1568, 672)]
+
+
+def edit_size(path):
+    """The output size an edit gets when none is asked: the Kontext size nearest image 1's shape."""
+    try:
+        st = probe(path)["streams"][0]
+        aspect = int(st["width"]) / int(st["height"])
+    except (KeyError, IndexError, ValueError, ZeroDivisionError, RuntimeError, TypeError):
+        return 1024, 1024
+    return min(KONTEXT_SIZES, key=lambda wh: abs(wh[0] / wh[1] - aspect))
+
+
 def make_images(pr, kind, prompt, negative=None, refs=(), width=None, height=None, seed=None,
                 batch=1, shot=None, on_event=None):
     """Run an image workflow (generate: Qwen-Image 2512, edit: Qwen-Image-Edit 2511 by default).
@@ -1387,9 +1403,11 @@ def make_images(pr, kind, prompt, negative=None, refs=(), width=None, height=Non
     values = {"IN_PROMPT": text, "IN_SEED": seed, "IN_BATCH": max(1, min(8, int(batch or 1)))}
     if negative is not None and str(negative).strip():
         values["IN_NEGATIVE"] = str(negative)
+    refs = [Path(r) for r in refs if r]
+    if not (width and height) and refs and wf.targets("IN_WIDTH"):
+        width, height = edit_size(refs[0])       # no size asked: follow the image to change
     if width and height:
         values["IN_WIDTH"], values["IN_HEIGHT"] = int(width) // 16 * 16, int(height) // 16 * 16
-    refs = [Path(r) for r in refs if r]
     for i, m in enumerate(REF_MARKERS):
         targets = wf.targets(m)
         if i < len(refs):

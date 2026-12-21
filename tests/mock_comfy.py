@@ -99,7 +99,7 @@ def generate_images(pid, api, cid):
     for i in range(batch):
         tmp = OUT / sub / f"tmp_{pid}_{i}.png"
         inp = ["-i", str(INP / src)] if src else ["-f", "lavfi", "-i", f"testsrc2=s={w}x{h}"]
-        vf = f"hue=h={(i + 1) * 70}" + ("" if src else "")
+        vf = f"hue=h={(i + 1) * 70},scale={w}:{h}"
         subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", *inp, "-vf", vf, "-frames:v", "1", str(tmp)], check=True)
         name = f"{Path(prefix).name}_{len(list((OUT / sub).glob('*.png'))):05d}_.png"
         png_with_prompt(tmp, OUT / sub / name, api); tmp.unlink()

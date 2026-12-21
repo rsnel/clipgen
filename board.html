@@ -484,7 +484,10 @@ function drawShot(s) {
 // ---------- making images (Qwen-Image 2512 / Qwen-Image-Edit 2511)
 const SIZES = [["1664x928", "16:9 · 1664×928"], ["928x1664", "9:16 · 928×1664"], ["1328x1328", "1:1 · 1328×1328"],
   ["1472x1104", "4:3 · 1472×1104"], ["1104x1472", "3:4 · 1104×1472"], ["1584x1056", "3:2 · 1584×1056"]];
-const IF = { mode: "generate", prompt: "", negative: "", refs: [null, null, null], size: "1664x928", seed: "", batch: "2", shot: "", job: null };
+// Qwen-Image-Edit 2511 works best near one megapixel; "same" follows the image to change
+const ESIZES = [["same", "Same shape as image 1"], ["1344x768", "16:9 · 1344×768"], ["768x1344", "9:16 · 768×1344"],
+  ["1024x1024", "1:1 · 1024×1024"], ["1184x880", "4:3 · 1184×880"], ["880x1184", "3:4 · 880×1184"], ["1248x832", "3:2 · 1248×832"]];
+const IF = { esize: "same", mode: "generate", prompt: "", negative: "", refs: [null, null, null], size: "1664x928", seed: "", batch: "2", shot: "", job: null };
 try { Object.assign(IF, JSON.parse(localStorage.getItem("clipgen-imgform") || "{}"), { job: null }); } catch (e) {}
 const saveIF = () => { try { localStorage.setItem("clipgen-imgform", JSON.stringify(IF)); } catch (e) {} };
 function openImageForm(patch) { Object.assign(IF, patch || {}); saveIF(); sel = { form: true }; drawGallery(); drawInsp(); }
@@ -506,7 +509,9 @@ function drawImageForm() {
       <p class="hint" style="margin:-2px 0 4px 100px">${vars ? `Variables (click to insert): ${(S.vars || []).map(v => `<button type="button" class="chip" data-insvar="${esc(v)}" title="${esc(((S.project_text || {}).vars || {})[v] || "")}">{${esc(v)}}</button>`).join(" ")}` : "No variables yet."}
         <a href="#" data-opencast>edit</a>${IF.shot ? `; for a shot also {scene}, {lyrics}, {@id.scene}` : ""}</p>
       ${IF.mode === "generate" ? `<label><span>Negative</span><input name="negative" value="${esc(IF.negative)}" placeholder="the workflow's own if empty"></label>
-        <label><span>Size</span><select name="size">${SIZES.map(([v, l]) => `<option value="${v}" ${IF.size === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : ""}
+        <label><span>Size</span><select name="size">${SIZES.map(([v, l]) => `<option value="${v}" ${IF.size === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>`
+      : `<label><span>Size</span><select name="esize">${ESIZES.map(([v, l]) => `<option value="${v}" ${IF.esize === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <p class="hint" style="margin:-2px 0 4px 100px">A new shape changes the frame, not the references: the model fills in or leaves out what doesn't fit.</p>`}
       <label><span>How many</span><select name="batch">${[1, 2, 3, 4].map(n => `<option ${String(IF.batch) === String(n) ? "selected" : ""}>${n}</option>`).join("")}</select></label>
       <label><span>Seed</span><input name="seed" inputmode="numeric" value="${esc(IF.seed)}" placeholder="random"></label>
       <label><span>For shot</span><select name="shot"><option value="">— none —</option>${S.shots.map(x => `<option ${IF.shot === x.id ? "selected" : ""}>${esc(x.id)}</option>`).join("")}</select></label>
@@ -516,12 +521,13 @@ function drawImageForm() {
     <div id="imgjob"></div>`;
   const f = $("imgForm");
   f.oninput = () => {
-    for (const k of ["prompt", "negative", "size", "batch", "seed", "shot"]) if (f.elements[k]) IF[k] = f.elements[k].value;
+    for (const k of ["prompt", "negative", "size", "esize", "batch", "seed", "shot"]) if (f.elements[k]) IF[k] = f.elements[k].value;
     saveIF();
   };
   f.onsubmit = async e => {
     e.preventDefault(); f.oninput();
-    const [width, height] = IF.mode === "generate" ? IF.size.split("x").map(Number) : [null, null];
+    const sz = IF.mode === "generate" ? IF.size : IF.esize;
+    const [width, height] = sz && sz !== "same" ? sz.split("x").map(Number) : [null, null];
     const refs = IF.mode === "edit" ? IF.refs.filter(Boolean) : [];
     if (IF.mode === "edit" && !IF.refs[0]) return status("Drag the image to change into the first slot.", true);
     const d = await post("/api/image", { mode: IF.mode, prompt: IF.prompt, negative: IF.mode === "generate" ? IF.negative : null,
