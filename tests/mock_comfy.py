@@ -165,6 +165,7 @@ def _generate(pid, api, cid=None, extra=None):
                                     text=True).stdout)
     with open(LOG, "a") as f:
         f.write(json.dumps({"pid": pid, "frames": frames, "fps": fps, "image": img, "audio": aud,
+                            "loads": {n["_meta"]["title"]: n["inputs"]["image"] for n in api.values() if n["class_type"] == "LoadImage"},
                             "audio_dur": adur, "prompt": prompt,
                             "seed": node_val(api, "KSampler", "seed")}) + "\n")
     if r.returncode:

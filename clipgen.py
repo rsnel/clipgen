@@ -224,6 +224,7 @@ vars:
 workflows:
   sing:                          # LTX-2.3 image+audio to video (comes with clipgen; or your own Export (API))
     file: ltx23_ia2v_halfres_api.json
+    end_file: ltx23_ia2v_halfres_f2lf_api.json   # used for shots with end_image: (first-to-last frame)
     fps: 24
     frames: 8n+1
     audio: vocals
@@ -236,7 +237,7 @@ images:                          # for making stills in the board (these come wi
 
 defaults:
   workflow: sing
-  image: stills/{{id}}.png
+  image: stills/{{id}}.png         # first frame; end_image: (per shot) gives a last frame too
   prompt: "{{identity}}. {{scene}} {{sung}} {{style}}"
   negative: blurry, distorted face, extra fingers, text, watermark
 
@@ -338,6 +339,7 @@ class Workflow:
     height: int = None
     sets: dict = field(default_factory=dict)
     missing: str = None
+    end: "Workflow" = None          # variant with an end-frame guide (end_file:), for shots with end_image:
 
     def frames(self, dur):
         need = max(1, math.ceil(dur * self.fps - 1e-6))
@@ -397,9 +399,12 @@ def load_workflow(name, spec, base):
     audio = str(spec.get("audio", "none"))
     if audio not in ("vocals", "mix", "none"):
         raise PlanError(f"workflow '{name}': audio must be vocals, mix or none")
-    return Workflow(name, path, api, sha_obj(api), float(spec["fps"]), step, offset, audio,
-                    int(spec.get("lead_in", 0)), float(spec.get("max_seconds") or 0),
-                    spec.get("width"), spec.get("height"), dict(spec.get("set") or {}), missing)
+    wf = Workflow(name, path, api, sha_obj(api), float(spec["fps"]), step, offset, audio,
+                  int(spec.get("lead_in", 0)), float(spec.get("max_seconds") or 0),
+                  spec.get("width"), spec.get("height"), dict(spec.get("set") or {}), missing)
+    if spec.get("end_file"):
+        wf.end = load_workflow(name, dict(spec, file=spec["end_file"], end_file=None), base)
+    return wf
 
 
 # ------------------------------------------------------------------ project
@@ -432,6 +437,7 @@ class Shot:
     lead: int = 0
     seed: int = 0
     image: tuple = None
+    end_image: tuple = None
     deps: set = field(default_factory=set)
     hash: str = None
     problem: str = None
@@ -663,6 +669,18 @@ class Project:
             shot.problem = f"workflow {wf.name} needs a start image (image:)"
         if shot.image and shot.image[0] == "ref":
             shot.deps.add(self.gen_source(self.by_id[shot.image[1]]).id)
+        if shot.f.get("end_image") and shot.part == shot.nparts:
+            # first-to-last frame: the last part of the shot ends on this image
+            if not wf.end:
+                shot.problem = shot.problem or (f"workflow {wf.name} has no end-frame variant "
+                                                f"(add end_file: to it in the shot list)")
+            else:
+                shot.wf = wf = wf.end
+                if wf.missing:
+                    shot.problem = shot.problem or f"workflow {wf.name} (end frame): {wf.missing}"
+            shot.end_image = self.image_spec(shot, shot.f.get("end_image"))
+            if shot.end_image and shot.end_image[0] == "ref":
+                shot.deps.add(self.gen_source(self.by_id[shot.end_image[1]]).id)
         for k, v in self.sets(shot).items():
             if isinstance(v, tuple) and v[0] == "ref":
                 shot.deps.add(self.gen_source(self.by_id[v[1]]).id)
@@ -695,7 +713,7 @@ class Project:
         if name in ("start", "end", "duration"):
             return f"{getattr(shot, 'dur' if name == 'duration' else name):.2f}"
         if name in shot.f and isinstance(shot.f[name], (str, int, float)) \
-                and name not in ("image", "reuse", "like", "at"):
+                and name not in ("image", "end_image", "reuse", "like", "at"):
             return self.expand(str(shot.f[name]), shot, stack)
         if name in self.vars:
             return self.expand(self.vars[name], shot, stack)
@@ -840,6 +858,8 @@ class Project:
              "negative": self.text(shot, "negative"), "seed": shot.seed,
              "frames": shot.total, "fps": wf.fps, "w": wf.width, "h": wf.height}
         d["image"] = self.input_id(shot, shot.image)
+        if shot.end_image:
+            d["end"] = self.input_id(shot, shot.end_image)
         d["sets"] = {k: self.input_id(shot, v) if isinstance(v, tuple) else v
                      for k, v in self.sets(shot).items()}
         if shot.f["audio"] != "none":
@@ -1295,6 +1315,8 @@ def patch(pr, shot, comfy, dry=False):
 
     if shot.image:
         values["IN_IMAGE"] = upload(materialize(pr, shot.image, shot) if not dry else Path("x.png"), "img")
+    if shot.end_image:
+        values["IN_END_IMAGE"] = upload(materialize(pr, shot.end_image, shot) if not dry else Path("x.png"), "end")
     if shot.f["audio"] != "none":
         src = pr.vocals if shot.f["audio"] == "vocals" else pr.song
         if dry:
@@ -1325,7 +1347,7 @@ def patch(pr, shot, comfy, dry=False):
     for marker, val in values.items():
         targets = wf.targets(marker)
         if not targets:
-            if marker in ("IN_PROMPT",) or (marker == "IN_IMAGE") or (marker == "IN_AUDIO") \
+            if marker in ("IN_PROMPT", "IN_IMAGE", "IN_AUDIO", "IN_END_IMAGE") \
                     or marker in (shot.f.get("set") or {}) or marker in wf.sets:
                 raise PlanError(f"{shot.id}: workflow {wf.name} has no node titled {marker}")
             continue
@@ -1360,6 +1382,18 @@ def pending_update(pr, fn):
         tmp.replace(path)
 
 
+def end_meta(pr, s):
+    if not s.end_image:
+        return {}
+    if s.end_image[0] == "file":
+        p = s.end_image[1]
+        return {"end_image": str(p.relative_to(pr.root)) if p.is_relative_to(pr.root) else str(p),
+                "end_id": "i" + sha_file(p)[:16] if p.exists() else None}
+    g, idx = pr.ref_frame(s.end_image)
+    fp = pr.work / "frames" / f"{safe(g.id)}_{g.hash}_{idx}.png"
+    return {"end_image": f"{g.id} frame {idx}", "end_id": "i" + sha_file(fp)[:16] if fp.exists() else "c" + g.hash}
+
+
 def clip_meta(pr, s):
     """What a clip was made from; stored next to it so older takes stay explainable."""
     image, start_id = None, None
@@ -1376,6 +1410,7 @@ def clip_meta(pr, s):
             "prompt": pr.text(s, "prompt"), "negative": pr.text(s, "negative"),
             "workflow": s.wf.name, "frames": s.total, "lead": s.lead, "need": s.need,
             "fps": s.wf.fps, "start": s.start, "end": s.end, "image": image, "start_id": start_id,
+            **end_meta(pr, s),
             "entry": json.loads(json.dumps(pr.raw.get(s.base, {}), default=str))}
 
 
@@ -1626,6 +1661,9 @@ def show_plan(pr, verbose=False):
             src = "none" if not img else (str(img[1].name) if img[0] == "file" else
                                          f"{img[1]} frame {pr.ref_frame(img)[1]}")
             print(f"{'':<12}  image:  {src}")
+            if s.end_image:
+                e = s.end_image
+                print(f"{'':<12}  ends on: {e[1].name if e[0] == 'file' else f'{e[1]} frame {pr.ref_frame(e)[1]}'}")
             print(f"{'':<12}  prompt: {pr.text(s, 'prompt')}")
             if s.deps:
                 print(f"{'':<12}  after:  {', '.join(sorted(s.deps))}")

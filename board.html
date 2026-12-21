@@ -102,6 +102,8 @@ button.danger { border-color:#7a4a3a; }
 .badge { font-size:11px; background:rgba(0,0,0,.6); padding:1px 6px; border-radius:9px; }
 .badge.clip { color:var(--ok); } .badge.prob { color:var(--warn); } .badge.cand { color:var(--blue); }
 .card .cap { padding:5px 8px 7px; font-size:12px; }
+.card .endpic { position:absolute; right:5px; bottom:5px; width:34%; aspect-ratio:16/9; background:#0e1012 center/cover no-repeat;
+  border:1px solid rgba(255,255,255,.7); border-radius:3px; }
 .card .cap b { font-weight:600; }
 .card .cap span { color:var(--dim); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 
@@ -288,7 +290,7 @@ function drawStrip() {
     const inner = picId ? "" : `<div class="ref">${esc(s.image.kind === "file" ? (s.image.exists ? "" : "no still yet\n" + s.image.rel) : s.image.text || "")}</div>`;
     const nc = (S.board.cand[s.id] || []).length;
     return `<div class="card ${selShot === s.id ? "sel" : ""}" data-shot="${esc(s.id)}" style="width:${w}px">
-      <div class="pic" ${pic}>${inner}<span class="t">${fmt(s.start)}</span>
+      <div class="pic" ${pic}>${inner}<span class="t">${fmt(s.start)}</span>${s.end && s.end.id ? `<span class="endpic" title="ends on this frame" style="background-image:url('/thumb/${esc(s.end.id)}')"></span>` : ""}
         <span class="badges">${nc ? `<span class="badge cand" title="candidates">${nc}</span>` : ""}${s.clip ? `<span class="badge clip" title="clip rendered">▶</span>` : s.ready && s.ready.state === "pending" ? `<span class="badge" title="running in ComfyUI">…</span>` : ""}${s.problem ? `<span class="badge prob" title="${esc(s.problem)}">!</span>` : ""}</span></div>
       <div class="cap"><b>${esc(s.id)}</b> <span>${esc(s.lyrics || s.scene || (s.workflow === "reuse" ? s.image.text : "—"))}</span></div></div>`;
   }).join("");
@@ -345,9 +347,15 @@ $("gallery").addEventListener("dragstart", e => { const t = e.target.closest(".t
 
 // ---------- inspector
 function shotSelect(id) {
-  const opts = S.shots.filter(s => s.assignable).map(s => `<option ${s.id === selShot ? "selected" : ""}>${esc(s.id)}</option>`).join("");
+  // every shot can get an end frame; only shots whose start frame is a still can get a new start
+  const opts = S.shots.filter(s => s.workflow !== "reuse" && (s.id === s.base || s.id.endsWith("#1")))
+    .map(s => `<option value="${esc(s.base)}" ${s.base === (SH[selShot] || {}).base ? "selected" : ""}>${esc(s.base)}</option>`).join("");
   return opts ? `<select id="asShot" aria-label="Shot">${opts}</select>
-    <button id="addCand">Add as candidate</button><button class="primary" id="useIt">Use as start frame</button>` : "";
+    <button id="addCand">Add as candidate</button><button class="primary" id="useIt">Use as start frame</button><button id="useEnd">Use as end frame</button>` : "";
+}
+function syncUseButtons() {
+  const b = $("asShot") && $("asShot").value, s = S.shots.find(x => x.base === b);
+  if ($("useIt")) { $("useIt").disabled = !(s && s.assignable); $("useIt").title = s && !s.assignable ? `${b} starts from ${s.image.text || "another shot"}` : ""; }
 }
 function drawInsp() {
   const el = $("insp");
@@ -396,9 +404,11 @@ function drawInsp() {
   if ($("editImg")) $("editImg").onclick = () => openImageForm({ mode: "edit", refs: [n.id, IF.refs[1], IF.refs[2]] });
   $("note").onchange = e => post("/api/note", { id: n.id, text: e.target.value }, "Note saved.");
   if ($("useIt")) {
-    $("asShot").onchange = e => { selShot = e.target.value; drawStrip(); };
+    $("asShot").onchange = e => { selShot = e.target.value; syncUseButtons(); drawStrip(); };
+    syncUseButtons();
     $("addCand").onclick = () => post("/api/candidate", { shot: $("asShot").value, id: n.id, on: true }, `Added to ${$("asShot").value}'s candidates.`);
     $("useIt").onclick = () => post("/api/assign", { shot: $("asShot").value, id: n.id });
+    $("useEnd").onclick = () => post("/api/assign", { shot: $("asShot").value, id: n.id, role: "end" });
   }
   drawLineage(n.id);
 }
@@ -431,6 +441,10 @@ function drawShot(s) {
     <h3>Start frame</h3>
     <div class="row"><button data-makestill="${esc(s.id)}">Make a still for this shot</button></div>
     <div>${s.image.kind === "file" ? (still ? `<a href="#" data-go="${still.id}">${esc(s.image.rel)}</a>` : `${esc(s.image.rel)} <span class="hint">(not there yet)</span>`) : esc(s.image.text || "none")}</div>
+    <h3>End frame</h3>
+    <div>${!s.end ? `<span class="hint">none: the clip ends wherever the motion goes. Add one with <b>End</b> on a candidate, or type <code>@next.image</code> in the form to end on the next shot's start frame.</span>`
+      : s.end.id ? `<a href="#" data-go="${esc(s.end.id)}">${esc(s.end.rel || s.end.text)}</a>${s.end.kind === "ref" ? ` <span class="hint">(${esc(s.end.text)})</span>` : ""}`
+      : `${esc(s.end.rel || s.end.text)} <span class="hint">${s.end.kind === "file" ? "(not there yet)" : ""}</span>`}</div>
     ${s.clip ? `<div class="row"><button data-go="${s.clip}">Clip's ancestry</button></div>` : ""}
     ${s.lyrics ? `<h3>Sung</h3><div>${esc(s.lyrics)}</div>` : ""}
     ${s.scene ? `<h3>Scene</h3><div>${esc(s.scene)}</div>` : ""}
@@ -438,7 +452,7 @@ function drawShot(s) {
     <h3>Candidates</h3>
     ${cands.length ? `<div class="cands">${cands.map(id => `
       <div class="cand ${s.image.id === id ? "cur" : ""}"><img src="/thumb/${esc(id)}" data-go="${esc(id)}" alt="" title="${esc(N[id] ? N[id].paths[0].rel : "gone")}">
-        <div>${s.assignable ? `<button data-use="${esc(id)}" ${s.image.id === id ? "disabled" : ""}>${s.image.id === id ? "In use" : "Use"}</button>` : ""}<button data-drop="${esc(id)}" title="Remove from candidates">✕</button></div></div>`).join("")}</div>`
+        <div>${s.assignable ? `<button data-use="${esc(id)}" ${s.image.id === id ? "disabled" : ""} title="Use as start frame">${s.image.id === id ? "Start ✓" : "Start"}</button>` : ""}<button data-useend="${esc(id)}" ${s.end && s.end.id === id ? "disabled" : ""} title="Use as end frame">${s.end && s.end.id === id ? "End ✓" : "End"}</button><button data-drop="${esc(id)}" title="Remove from candidates">✕</button></div></div>`).join("")}</div>`
       : `<p class="hint">Drag images from the gallery onto this shot in the strip to collect candidates.</p>`}
     ${!s.assignable && s.image.kind !== "file" ? `<p class="hint">This shot's start frame is ${esc(s.image.text)}. To give it a still of its own, set image: in the shot list.</p>` : ""}`;
   pollJobs();
@@ -509,7 +523,8 @@ function imageJobPanel() {
   if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
 }
 const FIELDS = [["at", "Starts at", "text", "12.5 · 1:02.5 · line 4 -0.2 · bar 9.3"], ["workflow", "Workflow", "select"],
-  ["image", "Start frame", "text", "stills/{id}.png · @prev.last · @v1.at:1.5"], ["scene", "Scene", "area"],
+  ["image", "Start frame", "text", "stills/{id}.png · @prev.last · @v1.at:1.5"],
+  ["end_image", "End frame", "text", "none · stills/{id}_end.png · @next.image"], ["scene", "Scene", "area"],
   ["prompt", "Prompt", "area"], ["negative", "Negative", "text"], ["seed", "Seed", "seed"],
   ["like", "Like shot", "text", "another shot's id"], ["reuse", "Reuse clip of", "text", "@v2"]];
 let editDirty = null;
@@ -576,7 +591,7 @@ $("insp").addEventListener("drop", e => {
   if (N[id] && N[id].type === "image") { IF.refs[+sl.dataset.slot] = id; saveIF(); drawImageForm(); }
 });
 $("insp").onclick = e => {
-  const t = e.target.closest("[data-go],[data-use],[data-drop],[data-goshot],[data-render],[data-cancel],[data-restore],[data-mode],[data-unslot],[data-seed],[data-makestill]");
+  const t = e.target.closest("[data-go],[data-use],[data-useend],[data-drop],[data-goshot],[data-render],[data-cancel],[data-restore],[data-mode],[data-unslot],[data-seed],[data-makestill]");
   if (!t) return;
   e.preventDefault();
   if ((t.dataset.go || t.dataset.goshot) && unsaved()) return;
@@ -593,6 +608,7 @@ $("insp").onclick = e => {
   else if (t.dataset.cancel) post("/api/cancel", { id: t.dataset.cancel });
   else if (t.dataset.restore) { if (editDirty) return status("Save or revert your changes first.", true); post("/api/take/restore", { id: t.dataset.restore, version: S.yaml.version }); }
   else if (t.dataset.use) post("/api/assign", { shot: sel.shot, id: t.dataset.use });
+  else if (t.dataset.useend) post("/api/assign", { shot: sel.shot, id: t.dataset.useend, role: "end" });
   else if (t.dataset.drop) post("/api/candidate", { shot: sel.shot, id: t.dataset.drop, on: false }, "Removed.");
 };
 

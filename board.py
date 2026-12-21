@@ -39,7 +39,7 @@ try:
 except ImportError:          # editing the shot list from the board needs ruamel.yaml
     YAML = None
 
-EDITABLE = {"at", "workflow", "image", "scene", "action", "prompt", "negative", "seed", "like", "reuse", "audio"}
+EDITABLE = {"at", "workflow", "image", "end_image", "scene", "action", "prompt", "negative", "seed", "like", "reuse", "audio"}
 
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 HERE = Path(__file__).resolve().parent
@@ -380,7 +380,10 @@ class Board:
                     "base": sh.base if sh else meta.get("base") or shot_id.split("#")[0],
                     "current": bool(sh), "restorable": bool(meta.get("entry")) and not sh,
                     "meta": info,
-                    "parents": [{"id": start, "via": "start frame", "name": ""}] if start else []}
+                    "parents": ([{"id": start, "via": "start frame", "name": ""}] if start else []) +
+                               ([{"id": meta["end_id"], "via": "end frame", "name": ""}] if meta.get("end_id") else
+                                [{"id": self.by_path.get(str(sh.end_image[1].resolve())), "via": "end frame", "name": ""}]
+                                if sh and sh.end_image and sh.end_image[0] == "file" and sh.end_image[1].exists() else [])}
             for child, parent, label in self.state["edges"]:
                 if child in nodes:
                     nodes[child]["parents"].append({"id": parent, "via": label, "name": ""})
@@ -443,13 +446,24 @@ class Board:
                 img = {"kind": "file", "rel": self.rel(p), "exists": p.exists(),
                        "id": self.by_path.get(str(p.resolve()))}
             clip = "c" + g.hash if g.hash and pr.have(s) else None
+            end = None
+            last = pr.groups[s.base][-1]
+            if not s.reuse and last.f.get("end_image"):
+                raw_end = str(last.f.get("end_image"))
+                if raw_end.startswith("@"):
+                    end = {"kind": "ref", "text": raw_end}
+                    if last.end_image and last.end_image[0] == "file" and last.end_image[1].exists():
+                        end["id"] = self.by_path.get(str(last.end_image[1].resolve()))
+                elif last.end_image:
+                    p = last.end_image[1]
+                    end = {"kind": "file", "rel": self.rel(p), "exists": p.exists(), "id": self.by_path.get(str(p.resolve()))}
             out.append({
                 "id": s.id, "base": s.base, "start": s.start, "end": s.end,
                 "lyrics": " / ".join(ln.text for ln in s.lyrics),
                 "scene": "" if s.reuse else self.project.text(s, "scene"),
                 "prompt": "" if s.reuse else pr.text(s, "prompt"),
                 "workflow": s.wf.name if s.wf else "reuse",
-                "image": img, "clip": clip, "problem": s.problem,
+                "image": img, "end": end, "clip": clip, "problem": s.problem,
                 "assignable": img["kind"] == "file", "ready": self.readiness(s),
                 "first": s.index == 0, **self.fields_of(s)})
         return out
@@ -549,7 +563,9 @@ class Board:
                 self.state["cand"].pop(shot, None)
             self.save_state()
 
-    def assign(self, shot_id, nid):
+    def assign(self, shot_id, nid, role="start"):
+        if role == "end":
+            return self.assign_end(shot_id, nid)
         with self.lock:
             pr = self.project
             if not pr or shot_id not in pr.by_id:
@@ -1118,6 +1134,46 @@ class Board:
         tmp.replace(dst)
         return dst
 
+    def assign_end(self, shot_id, nid):
+        """Make an image the shot's last frame (first-to-last frame)."""
+        pr = self.project
+        if not pr or shot_id not in pr.by_id:
+            raise ValueError(f"no shot {shot_id}")
+        base = pr.by_id[shot_id].base
+        last = pr.groups[base][-1]
+        if last.reuse:
+            raise ValueError(f"{base} reuses another clip; it has no frames of its own")
+        raw = last.f.get("end_image")
+        if raw and str(raw).startswith("@"):
+            raise ValueError(f"{base} ends on {raw}; clear its end frame in the shot form to give it a still")
+        n = self.nodes.get(nid)
+        if not n or n["type"] != "image":
+            raise ValueError("pick an image")
+        src = Path(n["paths"][0]["path"])
+        if not raw:              # no end frame yet: give the shot one, next to its stills
+            rel = f"stills/{base}_end{src.suffix.lower() if src.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp') else '.png'}"
+            self.edit(self.yaml_version(), lambda doc: self.find(doc, base)[1].__setitem__("end_image", rel))
+            dest = (self.root / rel)
+        else:
+            dest = last.end_image[1]
+        with self.lock:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                if self.by_path.get(str(dest.resolve())) == nid:
+                    return f"{base} already ends on this image"
+                old = dest.parent / ".old" / f"{dest.stem}_{datetime.now():%Y%m%d-%H%M%S}_{secrets.token_hex(2)}{dest.suffix}"
+                old.parent.mkdir(exist_ok=True)
+                shutil.move(dest, old)
+            if src.suffix.lower() == dest.suffix.lower():
+                shutil.copyfile(src, dest)
+            else:
+                cg.run(["ffmpeg", "-y", "-v", "error", "-i", src, dest], "ffmpeg")
+                self.state["edges"].append(["i" + self.file_record(dest)["sha"], nid, "converted"])
+            self.state["history"].append({"shot": base, "image": nid, "time": time.time(), "path": self.rel(dest), "role": "end"})
+            self.save_state()
+        self.scan(force=True)
+        return f"{self.rel(dest)} is now {base}'s end frame"
+
     # ---- media
     def node_path(self, nid):
         n = self.nodes.get(nid)
@@ -1307,7 +1363,7 @@ def make_handler(board):
                     board.candidate(body["shot"], body["id"], bool(body.get("on", True)))
                     msg = "ok"
                 elif path == "/api/assign":
-                    msg = board.assign(body["shot"], body["id"])
+                    msg = board.assign(body["shot"], body["id"], body.get("role", "start"))
                 elif path == "/api/render":
                     board.enqueue("render", body["shot"])
                     msg = f"Queued {body['shot']}."

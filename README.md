@@ -53,6 +53,12 @@ board's timeline then does the rest:
    become candidates of the chosen shot; *Use* makes one its start frame. *Edit this image* on
    any image starts an edit from it.
 5. **Shots:** click a shot to give it a scene, a start frame and a prompt, then *Render clip*.
+6. **End frames (first to last frame):** give a shot an end frame and its clip is steered to
+   finish on it: *End* on a candidate, *Use as end frame* on any image, or `end_image:` in the
+   form, e.g. `@next.image` to end exactly on the next shot's start frame. Shots with an end
+   frame use the workflow's `end_file:` variant (`ltx23_ia2v_halfres_f2lf_api.json`, which adds
+   an LTXVAddGuide on the last frame and crops it off again after sampling; its strength is
+   `IN_END_STRENGTH`, 1.0, settable per shot with `set: {IN_END_STRENGTH: 0.8}`).
 
 The command-line route below (tapper.html, `init`, editing YAML by hand) still works the same.
 
@@ -85,6 +91,7 @@ looked up there:
 
 | file | what | notes |
 |---|---|---|
+| `ltx23_ia2v_halfres_f2lf_api.json` | the same, with an end frame | for shots with `end_image:` (set as `end_file:`) |
 | `ltx23_ia2v_halfres_api.json` | LTX-2.3 image+audio to video | one stage at half of IN_WIDTH × IN_HEIGHT, no prompt enhancer, no audio track, *Unload All Models* (SeanScripts/ComfyUI-Unload-Model) before an untiled decode |
 | `qwen_image_2512_turbo_api.json` | Qwen-Image 2512 | 4-step Lightning LoRA on |
 | `qwen_image_edit_2511_turbo_api.json` | Qwen-Image-Edit 2511 | 4 steps, CFG 1 with its Lightning LoRA; IN_IMAGE / IN_IMAGE2 / IN_IMAGE3, unused references are unplugged |
