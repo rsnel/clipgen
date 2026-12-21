@@ -1031,7 +1031,7 @@
     2
    ],
    "latent": [
-    "340:325",
+    "547",
     0
    ],
    "image": [
@@ -1238,6 +1238,49 @@
   },
   "_meta": {
    "title": "OUT_LATENT"
+  }
+ },
+ "545": {
+  "class_type": "LoadVideo",
+  "inputs": {
+   "file": "previous_overlap.mp4"
+  },
+  "_meta": {
+   "title": "IN_PREV_VIDEO=file NEEDS=IN_PREV_VIDEO"
+  }
+ },
+ "546": {
+  "class_type": "GetVideoComponents",
+  "inputs": {
+   "video": [
+    "545",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "Overlap frames NEEDS=IN_PREV_VIDEO"
+  }
+ },
+ "547": {
+  "class_type": "LTXVImgToVideoInplace",
+  "inputs": {
+   "vae": [
+    "340:317",
+    2
+   ],
+   "image": [
+    "546",
+    0
+   ],
+   "latent": [
+    "340:325",
+    0
+   ],
+   "strength": 1.0,
+   "bypass": false
+  },
+  "_meta": {
+   "title": "Continue: the previous clip's last frames in place IN_PREV_VIDEO_STRENGTH=strength NEEDS=IN_PREV_VIDEO"
   }
  }
 }

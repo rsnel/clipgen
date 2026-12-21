@@ -99,17 +99,25 @@ board's timeline then does the rest:
    a shot. Strengths: `set: {IN_REF_STRENGTH: 0.8}` (guide) and `IN_REF_LORA` (LoRA). The guide
    is as long as the clip, so sampling holds about twice as many video tokens: expect more
    VRAM and time per shot.
-9. **Latent pass-on (continue:):** `continue: "@prev"` (or `"@v1"`) makes a shot carry on from
-   the last latent frames of that clip instead of starting from a still. Every clip's video
-   latent is kept next to it (`.clipgen/clips/*.latent`, from the workflow's `OUT_LATENT`
-   SaveLatent); the next shot loads it (LoadLatent), cuts out the last frames (LatentCut;
-   2 latent frames = 16 video frames, `continue_latents: 3` for more) and puts them just
-   *before* its frame 0 with LTXVAddLatentGuide, so motion, light and pose run on without
-   being decoded and re-encoded. Such a shot has no lead-in (its spare frames go at the end).
-   `continue: parts` only chains the parts of a long shot that clipgen splits (instead of
-   restarting each part from the previous part's last frame); put it under `defaults:` to do
-   that everywhere. Clips made before this version have no latent: render them again first.
-   All of these are core ComfyUI nodes, nothing extra to install.
+9. **Continuing a clip (continue:):** `continue: "@prev"` (or `"@v1"`) makes a shot carry on
+   from the end of that clip instead of starting from a still. Two ways, `continue_mode:`:
+   - `overlap` (default): the last 9 frames of that clip (`continue_frames: 17` for more) go in
+     place at the start of the new clip (LoadVideo → LTXVImgToVideoInplace, strength 1). The new
+     clip starts by repeating them and the join cuts that repeat away, so the first new frame
+     follows straight on from the last old one, in picture and in time.
+   - `latent`: the clip's last latent frames (`continue_latents: 2`) are put just *before* the
+     new clip's frame 0 as a guide (LoadLatent → LatentCut → LTXVAddLatentGuide), without
+     decoding. The new clip's first frame is still a fresh start for LTX (its first latent frame
+     always holds a single picture), so this seam can show a jump; use it to compare.
+   Every clip keeps its video latent next to it (`.clipgen/clips/*.latent`, from `OUT_LATENT`).
+   `continue: parts` only chains the parts of a long shot that clipgen splits; put it under
+   `defaults:` to do that everywhere. All core ComfyUI nodes, nothing extra to install.
+
+   **Checking the cuts:** `python clipgen.py seams shots.yaml` compares, for every cut between
+   two rendered clips, the change across the cut with the frame-to-frame change just before and
+   after it. About 1x is as smooth as the motion itself; several times more is a visible jump
+   (expected at a real cut, a problem at a continuation). It also writes a contact sheet per cut
+   (last 4 frames | first 4 frames) to `out/seams_<random>/`.
 
 The command-line route below (tapper.html, `init`, editing YAML by hand) still works the same.
 

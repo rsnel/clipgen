@@ -91,7 +91,7 @@ output: {width: 1280, height: 720, fps: 24, dir: out}
 comfy: {url: "http://127.0.0.1:8199"}
 workflows:
   sing: {file: workflows/plus.json, fps: 24, frames: 8n+1, audio: vocals, lead_in: 2, max_seconds: 4}
-defaults: {workflow: sing, prompt: "{scene} {sung}", ref_sheet: stills/still3.png}
+defaults: {workflow: sing, prompt: "{scene} {sung}", ref_sheet: stills/still3.png, continue_mode: latent}
 shots:
   - {id: a, image: stills/still1.png, scene: One.}
   - {id: b, at: 3.5, continue: "@prev", scene: Two.}
@@ -153,3 +153,53 @@ OUT=$(ls -t out/*.mp4 | head -1)
 F=$(ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$OUT")
 N=$(grep -c '"frames"' "$T/mock/log.jsonl")
 echo "cover: $F frames (want 720)"; [ "$F" = 720 ] && echo "COVER PASS" || { echo "COVER FAIL"; exit 1; }
+
+# ---- seams: first+last frame, then continuations (overlap and latent); the test audio is a chirp,
+# so the mock draws song time and only a correctly timed continuation is seamless
+cd "$T" && mkdir -p seam && cd seam && cp ../lyrics.lrc . && cp -r ../stills . && mkdir -p workflows
+ffmpeg -y -v error -f lavfi -i "aevalsrc='0.5*sin(2*PI*(1000*t+50*t*t))':s=48000:d=20" -c:a pcm_s16le vocals.wav
+cp vocals.wav song.wav
+python3 - <<'PY'
+import json
+w = json.load(open("../plus/workflows/plus.json"))
+n = lambda c, i, t: {"class_type": c, "inputs": i, "_meta": {"title": t}}
+w["30"] = n("LoadVideo", {"file": "x.mp4"}, "IN_PREV_VIDEO=file NEEDS=IN_PREV_VIDEO")
+w["31"] = n("GetVideoComponents", {"video": ["30", 0]}, "NEEDS=IN_PREV_VIDEO")
+w["32"] = n("LTXVImgToVideoInplace", {"latent": ["10", 0], "image": ["31", 0], "vae": ["8", 2]}, "Overlap NEEDS=IN_PREV_VIDEO")
+w["12"]["inputs"]["latent"] = ["32", 0]
+json.dump(w, open("workflows/plus.json", "w"))
+PY
+cat > shots.yaml <<'Y'
+song: song.wav
+vocals: vocals.wav
+lyrics: lyrics.lrc
+output: {width: 1280, height: 720, fps: 24, dir: out}
+comfy: {url: "http://127.0.0.1:8199"}
+workflows:
+  sing: {file: workflows/plus.json, fps: 24, frames: 8n+1, audio: vocals, lead_in: 2}
+defaults: {workflow: sing, prompt: "{scene}"}
+shots:
+  - {id: a, image: stills/still1.png, end_image: stills/still2.png, scene: First and last frame.}
+  - {id: b, at: 5, continue: "@prev", end_image: stills/still3.png, scene: Overlap continuation.}
+  - {id: c, at: 9.3, continue: "@prev", continue_mode: latent, scene: Latent continuation.}
+  - {id: d, at: 13, image: stills/still2.png, scene: Plain cut.}
+Y
+$CG plan -v shots.yaml | grep -E 'continues'
+$CG render shots.yaml | tr '\r' '\n' | grep -E '^\[|FAILED'
+$CG seams shots.yaml --out seams | tee seams.txt
+python3 - "$T/mock/log.jsonl" <<'PY'
+import json, re, sys
+runs = [json.loads(l) for l in open(sys.argv[1]) if '"frames"' in l]
+b = [r for r in runs if (r.get("prompt") or "").startswith("Overlap")][-1]
+rows = {m[0]: float(m[1]) for m in re.findall(r"^(\S+ \| \S+)\s.*?(\d+\.\d)x", open("seams.txt").read(), re.M)}
+ok = True
+def check(c, what):
+    global ok
+    print(("ok   " if c else "FAIL ") + what); ok &= bool(c)
+check(b["t0"] is not None and b["overlap_mad"] is not None and b["overlap_mad"] < 3,
+      f"b got a's last frames as overlap (difference {b['overlap_mad']})")
+check(rows.get("a | b", 99) < 1.8, f"a|b (overlap) seamless: {rows.get('a | b')}x")
+check(rows.get("b | c", 99) < 1.8, f"b|c (latent) timing right: {rows.get('b | c')}x")
+check(rows.get("c | d", 0) > 3, f"c|d (plain cut to another picture) shows as a jump: {rows.get('c | d')}x")
+print("SEAMS PASS" if ok else "SEAMS FAIL"); sys.exit(0 if ok else 1)
+PY

@@ -8,7 +8,9 @@ across the start image, with the given audio muxed in.
 """
 import base64
 import hashlib
+import array
 import json
+import re
 import os
 import struct
 import subprocess
@@ -141,8 +143,18 @@ def _generate(pid, api, cid=None, extra=None):
                 ws_send(cid, 2, struct.pack(">II", 4, len(meta)) + meta + body)
     frames = node_val(api, "EmptyLatentVideo", "length")
     fps = node_val(api, "CreateVideo", "fps") or 24
-    img = node_val(api, "LoadImage", "image")
+    global LAST_IMG
+    # the start frame: the Load Image titled IN_IMAGE (end frames and sheets are other Load Images)
+    starts = [n["inputs"]["image"] for n in api.values() if n["class_type"] == "LoadImage"
+              and re.match(r"^IN_IMAGE\b", (n.get("_meta") or {}).get("title", ""))]
+    others = [n for n in api.values() if n["class_type"] == "LoadImage"
+              and re.match(r"^IN_(END_IMAGE|REF_SHEET)\b", (n.get("_meta") or {}).get("title", ""))]
+    img = starts[0] if starts else None if others and len(others) == sum(
+        1 for n in api.values() if n["class_type"] == "LoadImage") else node_val(api, "LoadImage", "image")
     prev = node_val(api, "LoadLatent", "latent")
+    overlap = node_val(api, "LoadVideo", "file")
+    if overlap and not img:   # continued with overlap frames: same picture as the clip before
+        img = LAST_IMG
     if prev and not img:      # a continued clip: the mock's latents just name the picture they came from
         img = json.loads((INP / prev).read_text())["image"]
     for n in api.values():    # graph must be whole after nodes were left out
@@ -155,14 +167,26 @@ def _generate(pid, api, cid=None, extra=None):
     name = f"{Path(prefix).name}_00001_.mp4"
     sub = str(Path(prefix).parent)
     (OUT / sub).mkdir(parents=True, exist_ok=True)
+    LAST_IMG = img
     cmd = ["ffmpeg", "-y", "-v", "error", "-loop", "1", "-framerate", str(fps), "-i", str(INP / img)]
     if aud:
         cmd += ["-i", str(INP / aud)]
-    # pan across the image so motion and frame continuity are visible
-    cmd += ["-vf", f"scale=800:450,crop=640:360:x='min(n*2\\,160)':y=45,format=yuv420p",
+    t0 = chirp_t0(INP / aud) if aud else None
+    if t0 is None:
+        # pan across the image so motion and frame continuity are visible
+        vf = f"scale=800:450,crop=640:360:x='min(n*2\\,160)':y=45,format=yuv420p"
+    else:
+        # the audio is a chirp, so its pitch tells the song time of frame 0: draw the song time
+        # (pan + a moving bar), and a correctly timed cut or continuation is seamless
+        vf = None
+        cmd += ["-f", "lavfi", "-i", "color=white:s=40x360"]
+        fc = (f"[0:v]scale=800:450,crop=640:360:x='mod(({t0:.4f}+t)*48\\,160)':y=45[bg];"
+              f"[bg][{2 if aud else 1}:v]overlay=x='mod(({t0:.4f}+t)*200\\,600)':y=0:eval=frame:shortest=0,"
+              f"format=yuv420p[v]")
+    cmd += (["-vf", vf] if vf else ["-filter_complex", fc, "-map", "[v]"]) + [
             "-frames:v", str(frames), "-r", str(fps), "-c:v", "libx264", "-preset", "ultrafast"]
     if aud:
-        cmd += ["-map", "0:v", "-map", "1:a", "-c:a", "aac"]
+        cmd += (["-map", "0:v"] if vf else []) + ["-map", "1:a", "-c:a", "aac"]
     cmd += [str(OUT / sub / name)]
     r = subprocess.run(cmd, capture_output=True, text=True)
     adur = None
@@ -177,7 +201,8 @@ def _generate(pid, api, cid=None, extra=None):
                             "nodes": sorted(api), "sampler": api.get("6", {}).get("inputs"),
                             "cut": node_val(api, "LatentCut", "index"), "cut_n": node_val(api, "LatentCut", "amount"),
                             "at": node_val(api, "LTXVAddLatentGuide", "latent_idx"),
-                            "seed": node_val(api, "KSampler", "seed")}) + "\n")
+                            "seed": node_val(api, "KSampler", "seed"), "t0": t0,
+                            "overlap": overlap, "overlap_mad": overlap_mad(INP / overlap, OUT / sub / name) if overlap and not r.returncode else None}) + "\n")
     if r.returncode:
         HISTORY[pid] = {"status": {"status_str": "error", "completed": False, "messages": [
             ["execution_error", {"node_type": "SaveVideo", "node_id": "9",
@@ -192,6 +217,56 @@ def _generate(pid, api, cid=None, extra=None):
             outputs[k] = {"latents": [{"filename": lname, "subfolder": sub, "type": "output"}]}
     HISTORY[pid] = {"status": {"status_str": "success", "completed": True, "messages": []},
                     "outputs": outputs}
+
+
+LAST_IMG = None
+
+
+def chirp_t0(wav):
+    """Song time of the first sample, if the audio is the test chirp sin(2pi(1000t + 50t^2)).
+
+    Its pitch rises 100 Hz per second from 1000 Hz; zero crossings over the last second give
+    the mean pitch, hence the time (the start may be padding before the song). None for any
+    other audio."""
+    import wave
+    try:
+        with wave.open(str(wav)) as w:
+            rate, ch, width, nf = w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()
+            if nf < rate:
+                return None
+            w.setpos(nf - rate)
+            raw = w.readframes(rate)
+    except (wave.Error, OSError, EOFError):
+        return None
+    if width != 2:
+        return None
+    a = array.array("h", raw)[::ch]
+    dur = nf / rate
+
+    def rate_hz(xs):
+        c = sum(1 for x, y in zip(xs, xs[1:]) if (x < 0) != (y < 0))
+        return c / 2 / (len(xs) / rate)
+    h = len(a) // 2
+    f1, f2 = rate_hz(a[:h]), rate_hz(a[h:])
+    if not (950 < f1 < 4100) or abs((f2 - f1) - 50) > 15:      # 100 Hz/s over half a second
+        return None
+    return round(((f1 + f2) / 2 - 1000) / 100 - (dur - 0.5), 4)
+
+
+def gray_frames(path, n):
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", "scale=160:90,format=gray",
+                        "-frames:v", str(n), "-f", "rawvideo", "-"], capture_output=True)
+    sz = 160 * 90
+    return [r.stdout[i:i + sz] for i in range(0, len(r.stdout) - sz + 1, sz)]
+
+
+def overlap_mad(overlap, clip):
+    """How far the clip's first frames are from the overlap frames it was given (0: the same)."""
+    ov = gray_frames(overlap, 99)
+    cl = gray_frames(clip, len(ov))
+    if not ov or len(cl) < len(ov):
+        return None
+    return round(sum(sum(abs(x - y) for x, y in zip(a, b)) / len(a) for a, b in zip(ov, cl)) / len(ov), 3)
 
 
 class H(BaseHTTPRequestHandler):

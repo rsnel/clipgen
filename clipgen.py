@@ -752,14 +752,23 @@ class Project:
         return self.by_id[shot.reuse] if shot.reuse else shot
 
     def setup_continue(self, shot):
-        """continue: @shot - start from the latent of that clip's last frames instead of an image."""
+        """continue: @shot - carry on from the end of that clip instead of starting from an image.
+
+        continue_mode: overlap (default) puts that clip's last frames (continue_frames, 9) in place
+        at the start of this one and starts the shot after them: the new clip begins by repeating
+        them, and the join cuts that repeat away. continue_mode: latent puts its last latent frames
+        (continue_latents, 2) as a guide just before frame 0, without decoding them."""
         v = shot.f.get("continue")
         if v in (None, False, "", "no", "parts"):
             return
         wf = shot.wf
-        if not wf.targets("IN_PREV_LATENT"):
-            shot.problem = shot.problem or (f"continue: workflow {wf.name} can't continue a clip "
-                                            f"(no node titled IN_PREV_LATENT)")
+        mode = str(shot.f.get("continue_mode") or "overlap").strip().lower()
+        if mode not in ("overlap", "latent"):
+            raise PlanError(f"{shot.id}: continue_mode: {mode!r} - write overlap or latent")
+        need = "IN_PREV_VIDEO" if mode == "overlap" else "IN_PREV_LATENT"
+        if not wf.targets(need):
+            shot.problem = shot.problem or (f"continue: workflow {wf.name} can't continue a clip this way "
+                                            f"(continue_mode: {mode} needs a node titled {need})")
             return
         name = "prev" if v is True or str(v).strip() in ("yes", "true", "@prev") else str(v).strip()
         m = re.match(r"^@?([A-Za-z0-9_#-]+)$", name)
@@ -771,6 +780,16 @@ class Project:
         g, last = self.ref_frame(("ref", t.id, ("last", 0)))
         if g.reuse or not g.wf:
             raise PlanError(f"{shot.id}: continue: {t.id} has no clip of its own")
+        if mode == "overlap":
+            n = int(shot.f.get("continue_frames") or 9)
+            n = max(1, (n - 1) // 8 * 8 + 1)               # 8k+1: whole latent frames
+            first = last - n + 1
+            if first < 0:
+                shot.problem = shot.problem or f"continue: {t.id} has fewer than {n} frames to carry on from"
+                return
+            shot.cont = (t, g, first, n, mode)
+            shot.deps.add(g.id)
+            return
         # latent frame 0 is the first video frame alone; latent frame k holds frames 8k-7 .. 8k
         tscale = 8
         lend = -(-last // tscale)
@@ -778,7 +797,7 @@ class Project:
         if count < 1:
             shot.problem = shot.problem or f"continue: {t.id} is too short to continue from"
             return
-        shot.cont = (t, g, lend - count + 1, count)
+        shot.cont = (t, g, lend - count + 1, count, mode)
         shot.deps.add(g.id)
 
     def setup_gen(self, shot):
@@ -787,9 +806,10 @@ class Project:
             shot.problem = f"workflow {wf.name}: {wf.missing}"
         self.setup_continue(shot)
         if shot.cont:
-            # carry straight on: no lead-in, extra frames the frame rule asks for go at the end
-            shot.need, shot.total = wf.frames(shot.dur, lead_in=0)
-            shot.lead = 0
+            # carry straight on: the overlap frames (or none) lead in, spare frames go at the end
+            lead = shot.cont[3] if shot.cont[4] == "overlap" else 0
+            shot.need, shot.total = wf.frames(shot.dur, lead_in=lead)
+            shot.lead = lead
         else:
             shot.need, shot.total = wf.frames(shot.dur)
             shot.lead = shot.total - shot.need if wf.step > 1 else wf.lead_in
@@ -1009,10 +1029,10 @@ class Project:
         if shot.ref_sheet:
             d["ref"] = self.input_id(shot, shot.ref_sheet)
         if shot.cont:
-            t, g, idx, n = shot.cont
+            t, g, idx, n, mode = shot.cont
             if g.problem:
                 shot.problem = shot.problem or f"continues {t.id}, which has: {g.problem}"
-            d["cont"] = [g.clip_hash, idx, n]
+            d["cont"] = [g.clip_hash, idx, n] + ([] if mode == "latent" else [mode])
         d["sets"] = {k: self.input_id(shot, v) if isinstance(v, tuple) else v
                      for k, v in self.sets(shot).items()}
         if shot.f["audio"] != "none":
@@ -1544,8 +1564,22 @@ def patch(pr, shot, comfy, dry=False):
         values["IN_END_IMAGE"] = upload(materialize(pr, shot.end_image, shot) if not dry else Path("x.png"), "end")
     if shot.ref_sheet:
         values["IN_REF_SHEET"] = upload(materialize(pr, shot.ref_sheet, shot) if not dry else Path("x.png"), "sheet")
-    if shot.cont:
-        t, g, idx, n = shot.cont
+    if shot.cont and shot.cont[4] == "overlap":
+        t, g, idx, n, _ = shot.cont
+        if dry:
+            values["IN_PREV_VIDEO"] = f"{tag}_prev.mp4"
+        else:
+            ov = pr.work / "frames" / f"{safe(g.id)}_{g.clip_hash}_overlap_{idx}_{n}.mp4"
+            if not ov.exists():
+                ov.parent.mkdir(parents=True, exist_ok=True)
+                tmp = ov.with_name(f".{ov.stem}_{secrets.token_hex(3)}.mp4")
+                run(["ffmpeg", "-y", "-v", "error", "-nostdin", "-i", pr.clip_path(g),
+                     "-vf", f"select='between(n\\,{idx}\\,{idx + n - 1})',setpts=N/FRAME_RATE/TB",
+                     "-frames:v", str(n), "-c:v", "libx264", "-crf", "4", "-pix_fmt", "yuv420p", "-an", tmp], "ffmpeg")
+                os.replace(tmp, ov)
+            values["IN_PREV_VIDEO"] = upload(ov, "prev")
+    elif shot.cont:
+        t, g, idx, n, _ = shot.cont
         lat = pr.latent_path(g)
         if not dry and not lat.exists():
             raise PlanError(f"{shot.id}: continues {t.id}, but there is no latent of that clip "
@@ -1921,7 +1955,9 @@ def show_plan(pr, verbose=False):
             if s.ref_sheet:
                 print(f"{'':<12}  sheet:  {spec_name(pr, s.ref_sheet)}")
             if s.cont:
-                print(f"{'':<12}  continues {s.cont[0].id} (its latent frames {s.cont[2]}..{s.cont[2] + s.cont[3] - 1})")
+                c = s.cont
+                print(f"{'':<12}  continues {c[0].id} " + (f"(its frames {c[2]}..{c[2] + c[3] - 1}, repeated as lead-in)"
+                      if c[4] == "overlap" else f"(its latent frames {c[2]}..{c[2] + c[3] - 1})"))
             print(f"{'':<12}  prompt: {pr.text(s, 'prompt')}")
             if s.deps:
                 print(f"{'':<12}  after:  {', '.join(sorted(s.deps))}")
@@ -1963,6 +1999,80 @@ def check_workflow(path):
 
 
 # --------------------------------------------------------------------- init
+
+# ---------------------------------------------------------------- seams
+SEAM_W, SEAM_H = 192, 108          # size the frames are compared at
+
+
+def clip_frames(path, first, n, w=SEAM_W, h=SEAM_H):
+    """n frames from first on, as grey w x h bytes each (frames past the end are left out)."""
+    r = sp(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-vf",
+            f"select='between(n\\,{first}\\,{first + n - 1})',scale={w}:{h}:flags=area,format=gray",
+            "-fps_mode", "passthrough", "-f", "rawvideo", "-"], capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.decode(errors="replace")[-2000:])
+    size = w * h
+    return [r.stdout[i:i + size] for i in range(0, len(r.stdout) - size + 1, size)]
+
+
+def mad(a, b):
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
+def seams(pr, out_dir=None, k=4):
+    """How clean each cut between two rendered clips is.
+
+    For every cut the frame difference across the cut is compared with the frame-to-frame
+    differences just before and after it (motion as usual). Around 1x: as smooth as the motion
+    itself; several times more: a visible jump. Contact sheets (last k frames | first k frames)
+    are written for a look."""
+    out_dir = Path(out_dir or pr.root / "out" / f"seams_{secrets.token_hex(2)}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    order = [s for s in pr.order]
+    rows = []
+    for a, b in zip(order, order[1:]):
+        if not (pr.have(a) and pr.have(b)):
+            continue
+        ga, gb = pr.gen_source(a), pr.gen_source(b)
+        _, a_last = pr.ref_frame(("ref", a.id, ("last", 0)))
+        _, b_first = pr.ref_frame(("ref", b.id, ("first", 0)))
+        fa = clip_frames(pr.clip_path(ga), max(0, a_last - k + 1), k)
+        fb = clip_frames(pr.clip_path(gb), b_first, k)
+        if not fa or not fb:
+            continue
+        inside = [mad(x, y) for x, y in zip(fa, fa[1:])] + [mad(x, y) for x, y in zip(fb, fb[1:])]
+        usual = sorted(inside)[len(inside) // 2] if inside else 0.0
+        jump = mad(fa[-1], fb[0])
+        ratio = jump / max(usual, 0.5)
+        how = ("continues" if b.cont and b.cont[0] is a else "reuse" if b.reuse else "cut")
+        sheet = out_dir / f"{safe(a.id)}__{safe(b.id)}.png"
+        tw = 384
+        vf = lambda first: (f"select='between(n\\,{first}\\,{first + k - 1})',scale={tw}:-2,"
+                            f"setsar=1,tile={k}x1:padding=4:color=black")
+        ta, tb = out_dir / f".a_{secrets.token_hex(3)}.png", out_dir / f".b_{secrets.token_hex(3)}.png"
+        try:
+            run(["ffmpeg", "-y", "-v", "error", "-nostdin", "-i", pr.clip_path(ga), "-vf",
+                 vf(max(0, a_last - k + 1)), "-frames:v", "1", ta], "ffmpeg")
+            run(["ffmpeg", "-y", "-v", "error", "-nostdin", "-i", pr.clip_path(gb), "-vf",
+                 vf(b_first), "-frames:v", "1", tb], "ffmpeg")
+            run(["ffmpeg", "-y", "-v", "error", "-nostdin", "-i", ta, "-i", tb, "-filter_complex",
+                 "[0]pad=iw+12:ih:0:0:color=0xD97757[l];[l][1]hstack", sheet], "ffmpeg")
+        finally:
+            ta.unlink(missing_ok=True)
+            tb.unlink(missing_ok=True)
+        rows.append({"a": a.id, "b": b.id, "at": b.start, "how": how, "jump": jump, "usual": usual,
+                     "ratio": ratio, "sheet": sheet})
+    print(f"{'cut':<22} {'at':>8}  {'how':<9} {'across':>7} {'usual':>6} {'ratio':>6}")
+    for r in rows:
+        flag = "  <- visible jump" if r["ratio"] >= 3 and r["how"] != "cut" else ""
+        print(f"{r['a'] + ' | ' + r['b']:<22} {fmt_t(r['at']):>8}  {r['how']:<9} {r['jump']:7.2f} "
+              f"{r['usual']:6.2f} {r['ratio']:5.1f}x{flag}")
+    if rows:
+        print(f"Contact sheets (last {k} frames | first {k} frames): {out_dir}")
+    else:
+        print("No cut between two rendered clips yet.")
+    return rows
+
 
 def cmd_init(a):
     song = Path(a.song)
@@ -2119,6 +2229,9 @@ def main():
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--song", help="start a new project for this song (when the shots file doesn't exist)")
     s.add_argument("--vocals", help="the song's vocal stem, from clipgen.py stems")
+    s = sub.add_parser("seams", help="how clean the cuts between rendered clips are (numbers + contact sheets)")
+    s.add_argument("shots")
+    s.add_argument("--out", help="folder for the contact sheets (default out/seams_<random>)")
     s = sub.add_parser("join", help="join rendered shots with the song")
     s.add_argument("shots")
     s.add_argument("--preview", action="store_true", help="stills or grey for shots not rendered yet")
@@ -2150,6 +2263,8 @@ def main():
                 join(pr, preview=bool(missing))
             elif a.cmd == "join":
                 join(pr, a.preview)
+            elif a.cmd == "seams":
+                seams(pr, a.out)
     except (PlanError, ComfyError) as e:
         sys.exit(f"clipgen: {e}")
     except KeyboardInterrupt:
