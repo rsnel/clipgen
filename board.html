@@ -694,7 +694,7 @@ function suggestName(n) {
 const DFIELDS = [["workflow", "Workflow", "select"], ["prompt", "Prompt", "area", "{identity}. {scene} {sung} {style}"],
   ["negative", "Negative", "text"], ["image", "Start frame", "text", "stills/{id}.png"],
   ["end_image", "End frame", "text", "none"], ["ref_sheet", "Character sheet", "text", "stills/sheets/chorus.png"],
-  ["continue", "Continue", "text", "parts · no"], ["audio", "Audio", "text", "vocals · mix · none"]];
+  ["continue", "Continue", "text", "parts · no"], ["continue_mode", "Continue how", "text", "overlap · latent"], ["audio", "Audio", "text", "vocals · mix · none"]];
 let projDirty = false;
 function drawProject() {
   const el = $("insp"), P = S.project_text;
@@ -767,6 +767,7 @@ const FIELDS = [["at", "Starts at", "text", "12.5 · 1:02.5 · line 4 -0.2 · ba
   ["image", "Start frame", "text", "stills/{id}.png · @prev.last · @v1.at:1.5"],
   ["end_image", "End frame", "text", "none · stills/{id}_end.png · @next.image"],
   ["continue", "Continue from", "text", "@prev · @v1 · parts (split parts only) · no"],
+  ["continue_mode", "Continue how", "text", "overlap (default) · latent"],
   ["ref_sheet", "Character sheet", "text", "stills/claudia_sheet.png · none"], ["scene", "Scene", "area"],
   ["prompt", "Prompt", "area"], ["negative", "Negative", "text"], ["seed", "Seed", "seed"],
   ["like", "Like shot", "text", "another shot's id"], ["reuse", "Reuse clip of", "text", "@v2"]];

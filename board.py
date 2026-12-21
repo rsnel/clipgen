@@ -39,10 +39,10 @@ try:
 except ImportError:          # editing the shot list from the board needs ruamel.yaml
     YAML = None
 
-DEFAULTS_EDITABLE = {"workflow", "image", "end_image", "ref_sheet", "continue", "prompt", "negative",
+DEFAULTS_EDITABLE = {"workflow", "image", "end_image", "ref_sheet", "continue", "continue_mode", "prompt", "negative",
                      "scene", "action", "audio"}
 VAR_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-EDITABLE = {"at", "workflow", "image", "end_image", "ref_sheet", "continue", "scene", "action", "prompt", "negative", "seed", "like", "reuse", "audio"}
+EDITABLE = {"at", "workflow", "image", "end_image", "ref_sheet", "continue", "continue_mode", "scene", "action", "prompt", "negative", "seed", "like", "reuse", "audio"}
 
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 HERE = Path(__file__).resolve().parent
