@@ -32,7 +32,9 @@ python clipgen.py board shots.yaml --song song.wav \
        --vocals stems/htdemucs/song/vocals.wav --comfy ~/ComfyUI
 ```
 
-and open http://127.0.0.1:8765/. The first run creates `shots.yaml` and an empty `song.lrc`. The
+and open http://127.0.0.1:8765/. The board refuses to start when the `--comfy` folder is missing, unreadable or
+empty (an sshfs mount that dropped), and stops rescanning while it is gone, so it never forgets
+the ComfyUI images. The first run creates `shots.yaml` and an empty `song.lrc`. The
 board's timeline then does the rest:
 
 1. **Lyrics:** *Edit text*, paste the lyrics or *Import* a text or .lrc file (Suno's `[Verse]`

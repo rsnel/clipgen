@@ -203,6 +203,7 @@ class Board:
         comfy = (cfg.get("comfy") or {})
         cdir = comfy_dir or comfy.get("dir")
         self.comfy = Path(cdir).expanduser().resolve() if cdir else None
+        self.comfy_lost = None          # why the ComfyUI folder can't be read right now
         self.work = (self.root / cfg.get("workdir", ".clipgen")).resolve()
         (self.work / "thumbs").mkdir(parents=True, exist_ok=True)
         self.cache_file = self.work / "board_cache.json"
@@ -1582,6 +1583,9 @@ def make_handler(board):
                     msg, new = board.add_cut(body["t"], body["at"], body.get("version"))
                     return self.send_json({"ok": True, "message": msg, "new": new, "version": board.version})
                 elif path == "/api/rescan":
+                    why = comfy_problem(board.comfy) if board.comfy else None
+                    if why:
+                        raise ValueError(f"not rescanning: the ComfyUI folder {board.comfy} {why}")
                     board.scan(force=True)
                     msg = "ok"
                 else:
@@ -1592,6 +1596,36 @@ def make_handler(board):
     return H
 
 
+def comfy_problem(path, timeout=8.0):
+    """None if path looks like a ComfyUI folder, else why not.
+
+    Checks that it can be read at all (a dropped sshfs mount either fails or hangs, so the
+    look runs in a thread with a time limit) and that output/ and input/ are there and not
+    both empty (an unmounted mount point is just an empty folder)."""
+    result = {}
+
+    def look():
+        try:
+            if not path.is_dir():
+                result["err"] = "doesn't exist (or isn't a folder)"
+                return
+            subs = {d: (path / d).is_dir() and any((path / d).iterdir()) for d in ("output", "input")}
+            if not (path / "output").is_dir() or not (path / "input").is_dir():
+                names = sorted(x.name for x in path.iterdir())[:8]
+                result["err"] = ("is empty: is the drive mounted?" if not names else
+                                 f"has no output/ and input/ folders (it has: {', '.join(names)})")
+            elif not any(subs.values()):
+                result["err"] = "has empty output/ and input/ folders: is the drive mounted?"
+        except OSError as e:
+            result["err"] = f"can't be read ({e.strerror or e}): is the drive mounted?"
+    t = threading.Thread(target=look, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        return f"doesn't answer within {timeout:.0f} s: is the drive mounted?"
+    return result.get("err")
+
+
 def serve(shots, comfy=None, host="127.0.0.1", port=8765, interval=5.0, song=None, vocals=None):
     if not Path(shots).exists():
         if not song:
@@ -1600,6 +1634,11 @@ def serve(shots, comfy=None, host="127.0.0.1", port=8765, interval=5.0, song=Non
         cg.new_project(shots, song, vocals)
         print(f"Started a new project in {shots}")
     board = Board(shots, comfy)
+    if board.comfy:
+        why = comfy_problem(board.comfy)
+        if why:
+            sys.exit(f"clipgen: not starting: the ComfyUI folder {board.comfy} {why}\n"
+                     f"(it comes from {'--comfy' if comfy else 'comfy: dir: in ' + Path(shots).name})")
     print("Indexing images…", flush=True)
     board.scan(force=True)
     imgs = sum(1 for n in board.nodes.values() if n["type"] == "image")
@@ -1615,6 +1654,14 @@ def serve(shots, comfy=None, host="127.0.0.1", port=8765, interval=5.0, song=Non
             time.sleep(interval)
             n += 1
             try:
+                if board.comfy:
+                    why = comfy_problem(board.comfy)
+                    if why != board.comfy_lost:
+                        print(f"ComfyUI folder {board.comfy} {why}; not rescanning until it is back" if why
+                              else f"ComfyUI folder {board.comfy} is back", file=sys.stderr if why else sys.stdout)
+                        board.comfy_lost = why
+                    if why:
+                        continue           # keep what we know rather than lose every ComfyUI image
                 board.scan()
                 if n % 3 == 1:
                     board.recover()
