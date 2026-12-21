@@ -96,6 +96,9 @@ button.danger { border-color:#7a4a3a; }
 .card.queued .pic::after { content:"queued"; color:var(--dim); }
 .chip { padding:1px 6px; font-size:11px; font-family:monospace; margin:1px 0; }
 .var { margin:6px 0 10px; } #proj .var input.vname { width:auto; } .var textarea { width:100%; box-sizing:border-box; margin-top:4px; }
+.dropzone { border:1px dashed transparent; border-radius:6px; padding:4px 6px; margin:0 -6px; }
+.dropzone .droph { display:none; } #insp.dragging .dropzone { border-color:#555; } #insp.dragging .dropzone .droph { display:block; }
+.dropzone.over, #edit input.over, #proj input.over { border-color:#d97757 !important; background:rgba(217,119,87,.08); }
 .ln.rej { opacity:.35; } .ln.rej span::after { content:" · rejected"; }
 .card.drop { border-color:var(--blue); box-shadow:0 0 0 2px var(--blue); }
 .card .pic { position:relative; height:96px; background:#0e1012 center/cover no-repeat; }
@@ -362,7 +365,8 @@ function drawGallery() {
     : `<div class="empty">${S.project.comfy ? "Nothing matches." : "No ComfyUI folder: start the board with --comfy pointing at your ComfyUI folder."}</div>`;
 }
 $("gallery").onclick = e => { const t = e.target.closest(".tile"); if (t && !unsaved()) { sel = { id: t.dataset.id }; drawGallery(); drawInsp(); } };
-$("gallery").addEventListener("dragstart", e => { const t = e.target.closest(".tile"); if (t) e.dataTransfer.setData("text/plain", t.dataset.id); });
+$("gallery").addEventListener("dragstart", e => { const t = e.target.closest(".tile"); if (t) { e.dataTransfer.setData("text/plain", t.dataset.id); e.dataTransfer.effectAllowed = "copy"; $("insp").classList.add("dragging"); } });
+document.addEventListener("dragend", () => $("insp").classList.remove("dragging"));
 
 // the settings an image was made with, for "Make again…": the board's own record when it made it
 // (the prompt with its {variables}), otherwise what ComfyUI wrote into the PNG
@@ -587,15 +591,15 @@ function drawShot(s) {
     ${editForm(s)}
     <h3>Start frame</h3>
     <div class="row"><button data-makestill="${esc(s.id)}">Make a still for this shot</button></div>
-    <div>${s.image.kind === "file" ? (still ? `<a href="#" data-go="${still.id}">${esc(s.image.rel)}</a>` : `${esc(s.image.rel)} <span class="hint">(not there yet)</span>`) : esc(s.image.text || "none")}</div>
+    <div class="dropzone" data-dropfield="image" title="Drop an image from the gallery here">${s.continues ? `<span class="hint">none needed: it continues ${esc(s.continues)}</span>` : s.image.kind === "file" ? (still ? `<a href="#" data-go="${still.id}">${esc(s.image.rel)}</a>` : `${esc(s.image.rel)} <span class="hint">(not there yet)</span>`) : esc(s.image.text || "none")}<div class="hint droph">Drop an image from the gallery here to make it the start frame.</div></div>
     <h3>End frame</h3>
-    <div>${!s.endframe ? `<span class="hint">none: the clip ends wherever the motion goes. Add one with <b>End</b> on a candidate, or type <code>@next.image</code> in the form to end on the next shot's start frame.</span>`
+    <div class="dropzone" data-dropfield="end_image" title="Drop an image from the gallery here">${!s.endframe ? `<span class="hint">none: the clip ends wherever the motion goes. Add one with <b>End</b> on a candidate, or type <code>@next.image</code> in the form to end on the next shot's start frame.</span>`
       : s.endframe.id ? `<a href="#" data-go="${esc(s.endframe.id)}">${esc(s.endframe.rel || s.endframe.text)}</a>${s.endframe.kind === "ref" ? ` <span class="hint">(${esc(s.endframe.text)})</span>` : ""}`
-      : `${esc(s.endframe.rel || s.endframe.text)} <span class="hint">${s.endframe.kind === "file" ? "(not there yet)" : ""}</span>`}</div>
+      : `${esc(s.endframe.rel || s.endframe.text)} <span class="hint">${s.endframe.kind === "file" ? "(not there yet)" : ""}</span>`}<div class="hint droph">Drop an image here to make it the end frame.</div></div>
     <h3>Character sheet</h3>
-    <div>${!s.sheet ? `<span class="hint">none. Pick a sheet image and choose <b>Use as character sheet</b> (needs the Ingredients IC-LoRA).</span>`
+    <div class="dropzone" data-dropfield="ref_sheet" title="Drop an image from the gallery here">${!s.sheet ? `<span class="hint">none. Pick a sheet image and choose <b>Use as character sheet</b> (needs the Ingredients IC-LoRA).</span>`
       : s.sheet.id ? `<a href="#" data-go="${esc(s.sheet.id)}">${esc(s.sheet.rel)}</a>${"ref_sheet" in s.own ? "" : ` <span class="hint">(from defaults)</span>`}`
-      : `${esc(s.sheet.rel || s.sheet.text)} <span class="hint">${s.sheet.rel ? "(not there yet)" : ""}</span>`}</div>
+      : `${esc(s.sheet.rel || s.sheet.text)} <span class="hint">${s.sheet.rel ? "(not there yet)" : ""}</span>`}<div class="hint droph">Drop an image here to make it this shot's character sheet.</div></div>
     ${s.continues ? `<h3>Continues</h3><div>carries on from the last latent frames of <a href="#" data-goshot="${esc(s.continues)}">${esc(s.continues)}</a>; no start frame needed</div>` : ""}
     ${s.clip ? `<div class="row"><button data-go="${s.clip}">Clip's ancestry</button></div>` : ""}
     ${s.lyrics ? `<h3>Sung</h3><div>${esc(s.lyrics)}</div>` : ""}
@@ -832,6 +836,38 @@ $("insp").addEventListener("click", e => {
   }
   if (e.target.closest("[data-opencast]")) { e.preventDefault(); $("castBtn").click(); }
 });
+// image fields (start frame, end frame, character sheet): in the shot's inspector, in its form
+// and in Cast & defaults, a gallery image can be dropped; the board turns it into a file path
+const IMG_FIELDS = ["image", "end_image", "ref_sheet"];
+function dropTarget(e) {
+  const z = e.target.closest("[data-dropfield]");
+  if (z) return { el: z, field: z.dataset.dropfield, form: null };
+  const inp = e.target.closest("input[name]");
+  if (inp && IMG_FIELDS.includes(inp.name) && inp.form && ["edit", "proj"].includes(inp.form.id)) return { el: inp, field: inp.name, form: inp.form, input: inp };
+  return null;
+}
+$("insp").addEventListener("dragover", e => {
+  const t = dropTarget(e);
+  if (t) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; t.el.classList.add("over"); }
+}, true);
+$("insp").addEventListener("dragleave", e => { const t = dropTarget(e); if (t) t.el.classList.remove("over"); }, true);
+$("insp").addEventListener("drop", e => {
+  const t = dropTarget(e); if (!t) return;
+  e.preventDefault(); e.stopPropagation(); t.el.classList.remove("over");
+  const id = e.dataTransfer.getData("text/plain");
+  if (!N[id] || N[id].type !== "image") return status("Drop an image from the gallery.", true);
+  const inProj = t.form ? t.form.id === "proj" : false;
+  if (editDirty && t.input) {       // other edits pending in this form: fill in, Save does the rest
+    t.input.value = id; t.input.dispatchEvent(new Event("input", { bubbles: true }));
+    return status("Save to use it (the board copies it into stills/ if it comes from ComfyUI).");
+  }
+  if (editDirty) return unsaved();
+  if (inProj) post("/api/project/edit", { version: S.yaml.version, defaults: { [t.field]: id } });
+  else if (sel && sel.shot) {
+    const s = S.shots.find(x => x.id === sel.shot);
+    post("/api/shot/edit", { base: s.base, version: S.yaml.version, fields: { [t.field]: id } });
+  }
+}, true);
 $("insp").addEventListener("dragover", e => { const sl = e.target.closest(".slot"); if (sl) { e.preventDefault(); sl.classList.add("over"); } });
 $("insp").addEventListener("dragleave", e => { const sl = e.target.closest(".slot"); if (sl) sl.classList.remove("over"); });
 $("insp").addEventListener("drop", e => {

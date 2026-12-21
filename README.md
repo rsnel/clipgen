@@ -76,6 +76,11 @@ board's timeline then does the rest:
    also downloads an image from a web address into `stills/` (Claudia's kit sheets). Any image
    can be copied into `stills/` under a clear name with *Keep in stills/*.
 6. **Shots:** click a shot to give it a scene, a start frame and a prompt, then *Render clip*.
+   To set its start frame, end frame or character sheet, **drag an image from the gallery** onto
+   that section of the shot (or onto the field in *Edit shot*), or select the image and use the
+   buttons under it. An image from ComfyUI's folders is copied into `stills/` first
+   (`stills/<shot>.png`, `<shot>_end`, `<shot>_sheet`); one already in the project is used where
+   it is.
 7. **End frames (first to last frame):** give a shot an end frame and its clip is steered to
    finish on it: *End* on a candidate, *Use as end frame* on any image, or `end_image:` in the
    form, e.g. `@next.image` to end exactly on the next shot's start frame. Shots with an end

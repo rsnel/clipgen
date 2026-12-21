@@ -381,7 +381,8 @@ left, out of focus. Keep both faces and clothes as in their images, keep the lig
 image 1. {style}. No text.
 ```
 
-Results become candidates of the shot; *Start* on the best one makes it the shot's start frame
+Results become candidates of the shot; *Start* on the best one (or dragging any gallery image
+onto the shot's *Start frame*) makes it the shot's start frame
 (`stills/<shot>.png`). For a shot that should flow on from the previous one, leave the start
 frame out and write `continue: "@prev"` instead (see the README).
 

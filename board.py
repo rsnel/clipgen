@@ -1097,10 +1097,45 @@ class Board:
             return LiteralScalarString(v + "\n")
         return v
 
+    NODE_ID = re.compile(r"^i[0-9a-f]{16}$")
+
+    def image_field(self, nid, name):
+        """A gallery image (dropped on a field) as a path the shot list can use.
+
+        An image already in the project folder is used where it is; one from ComfyUI's folders
+        is copied to stills/<name>.<ext> (an older, different file there goes to stills/.old)."""
+        n = self.nodes.get(nid)
+        if not n or n["type"] != "image":
+            raise ValueError(f"{nid} isn't an image the board knows")
+        root = self.root.resolve()
+        for pth in n["paths"]:
+            q = Path(pth["path"]).resolve()
+            if q.is_relative_to(root) and not q.is_relative_to(root / ".clipgen"):
+                return os.path.relpath(q, root)
+        src = Path(n["paths"][0]["path"])
+        dest = self.stills_dest(name, src.suffix.lower() if src.suffix.lower() in IMG_EXT else ".png")
+        if dest.exists() and self.by_path.get(str(dest.resolve())) == nid:
+            return self.rel(dest)
+        self.keep_file(src, dest, overwrite=True, parent=nid)
+        return self.rel(dest)
+
+    def ids_to_paths(self, fields, name_of):
+        out = dict(fields)
+        for k, role in (("image", ""), ("end_image", "_end"), ("ref_sheet", "_sheet")):
+            v = str(out.get(k) or "").strip()
+            if self.NODE_ID.match(v):
+                out[k] = self.image_field(v, name_of(role))
+        return out
+
     def edit_shot(self, base, version, fields):
         bad = set(fields) - EDITABLE
         if bad:
             raise ValueError(f"can't edit {', '.join(sorted(bad))} here")
+        fields = self.ids_to_paths(fields, lambda role: f"{cg.safe(base)}{role}")
+        if fields.get("image") and self.project and base in self.project.by_id:
+            with self.lock:
+                self.state["history"].append({"shot": base, "image": self.by_path.get(
+                    str((self.root / fields["image"]).resolve())), "time": time.time(), "path": fields["image"]})
 
         def change(doc):
             i, e = self.find(doc, base)
@@ -1136,6 +1171,7 @@ class Board:
         bad = set(defaults) - DEFAULTS_EDITABLE
         if bad:
             raise ValueError(f"can't edit {', '.join(sorted(bad))} here")
+        defaults = self.ids_to_paths(defaults, lambda role: f"sheets/default{role}")
 
         def change(doc):
             if vars_:
